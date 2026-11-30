@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:lotus/data/lotus_repository.dart';
 import 'package:lotus/main.dart';
 import 'package:lotus/models/lotus_transaction.dart';
+import 'package:lotus/services/lotus_auth_service.dart';
 import 'package:lotus/state/lotus_store.dart';
 import 'package:lotus/utils/lotus_csv.dart';
 import 'package:lotus/utils/lotus_formatters.dart';
@@ -9,6 +11,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
   test('LotusFormatters parses currency and splits installments accurately', () {
     expect(LotusFormatters.parseAmount('45,90'), 45.90);
     expect(LotusFormatters.parseAmount('1.250,50'), 1250.50);
@@ -114,27 +120,23 @@ void main() {
     final currentMonth = DateTime(now.year, now.month, 1);
     final nextMonth = LotusFormatters.changeMonth(currentMonth, 1);
 
-    // 6-month trend always returns 6 points ending in currentMonth
     final points = store.sixMonthCashflow(currentMonth);
     expect(points.length, 6);
     expect(points.last.month.month, currentMonth.month);
     expect(points.last.income, greaterThan(0));
     expect(points.last.expense, greaterThan(0));
 
-    // Seeded recurring items (Salário, Aluguel, Streaming) should be pending next month
     final pendingNext = store.pendingRecurringForMonth(nextMonth);
     expect(pendingNext.length, 3);
 
     final appliedCount = await store.applyPendingRecurringForMonth(nextMonth);
     expect(appliedCount, 3);
     expect(store.pendingRecurringForMonth(nextMonth), isEmpty);
-
-    // Calling again is idempotent (0 duplicates)
     expect(await store.applyPendingRecurringForMonth(nextMonth), 0);
   });
 
   testWidgets(
-      'LotusApp supports 6-month chart, recurring 1-tap apply, 3x Crédito, edit, and CSV',
+      'Minimalist Lotus supports unified analytics tabs, recurring apply, 3x Crédito, edit, and CSV',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final prefs = await SharedPreferences.getInstance();
@@ -147,30 +149,43 @@ void main() {
     await tester.pumpWidget(LotusApp(store: store));
     await tester.pumpAndSettle();
 
-    // Home renders branding, balance card, and 6-month evolution chart
-    expect(find.text('LOTUS'), findsOneWidget);
+    // Editorial Hero & Unified Analytics tabs render cleanly
     expect(find.text('Saldo atual'), findsOneWidget);
-    expect(find.text('Evolução (6 meses)'), findsOneWidget);
+    expect(find.text('Categorias'), findsOneWidget);
+    expect(find.text('Evolução'), findsOneWidget);
+    expect(find.text('Faturas'), findsOneWidget);
 
-    // Navigate forward 1 month -> pending recurring banner appears -> Apply in 1 tap
+    // Switch analytics tabs: Evolução -> Faturas -> Categorias
+    await tester.tap(find.text('Evolução'));
+    await tester.pumpAndSettle();
+    expect(find.text('Últimos 6 meses'), findsOneWidget);
+
+    await tester.tap(find.text('Faturas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Taxa de economia do mês'), findsOneWidget);
+
+    await tester.tap(find.text('Categorias'));
+    await tester.pumpAndSettle();
+
+    // Navigate forward 1 month -> apply pending recurring bills in 1 tap
     await tester.tap(find.byTooltip('Próximo mês'));
     await tester.pumpAndSettle();
-    expect(find.text('3 conta(s) fixa(s) pendente(s)'), findsOneWidget);
+    expect(find.text('Aplicar'), findsOneWidget);
     await tester.tap(find.text('Aplicar'));
     await tester.pumpAndSettle();
-    expect(find.text('3 conta(s) fixa(s) pendente(s)'), findsNothing);
+    expect(find.text('Aplicar'), findsNothing);
 
-    // Navigate back to current month
+    // Back to current month
     await tester.tap(find.byTooltip('Mês anterior'));
     await tester.pumpAndSettle();
 
-    // Toggle hideBalance with eye icon
-    await tester.tap(find.byIcon(Icons.visibility_rounded));
+    // Toggle hideBalance
+    await tester.tap(find.byIcon(Icons.visibility_outlined));
     await tester.pumpAndSettle();
-    expect(find.text('R\$ ••••••'), findsOneWidget);
+    expect(find.text('R\$ ••••••'), findsWidgets);
 
-    // Open Quick-Add Bottom Sheet and add a 3x Crédito purchase
-    await tester.tap(find.byIcon(Icons.add_rounded));
+    // Open Quick-Add via "+ Despesa" and create 3x Crédito purchase
+    await tester.tap(find.text('Despesa'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '300,00');
     await tester.enterText(find.byType(TextField).last, 'Monitor 4K');
@@ -188,7 +203,7 @@ void main() {
     await tester.tap(find.text('Salvar em 3x'));
     await tester.pumpAndSettle();
 
-    // Verify 1/3 installment badge appears and tap to edit it
+    // Tap to edit the created 1/3 installment
     await tester.ensureVisible(find.text('Monitor 4K'));
     expect(find.text('1/3'), findsOneWidget);
     await tester.tap(find.text('Monitor 4K'));
@@ -201,8 +216,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Monitor Ultrawide'), findsOneWidget);
 
-    // Switch to Extrato and test CSV export button
-    await tester.tap(find.text('Extrato'));
+    // Switch to Extrato and export CSV
+    await tester.tap(find.text('Extrato').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Exportar CSV'));
     await tester.pumpAndSettle();
@@ -211,5 +226,32 @@ void main() {
     await tester.tap(find.text('Limites'));
     await tester.pumpAndSettle();
     expect(find.text('Orçamento total do mês'), findsOneWidget);
+  });
+
+  testWidgets('LotusAuthGate shows Minimal AuthPage and enters Local Mode',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+
+    await tester.pumpWidget(
+      LotusApp(
+        prefs: prefs,
+        authService: LotusAuthService(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('LOTUS'), findsOneWidget);
+    expect(find.text('Entrar no Lotus'), findsOneWidget);
+
+    await tester.tap(find.text('Criar conta'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nome'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Continuar no Modo Local (privado)'));
+    await tester.tap(find.text('Continuar no Modo Local (privado)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saldo atual'), findsOneWidget);
   });
 }

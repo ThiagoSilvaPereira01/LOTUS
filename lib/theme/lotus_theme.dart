@@ -1,21 +1,28 @@
+import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Lotus Dark Mode Design System.
+/// Lotus Minimalist Ultra-Clean Design System (Apple / Stripe / Linear inspired).
+/// Pure matte #0A0A0A canvas, razor-thin #1F1F1F hairlines, crisp crimson #E50914.
 class LotusColors {
   LotusColors._();
 
   static const Color primaryBackground = Color(0xFF0A0A0A);
-  static const Color secondaryBackground = Color(0xFF141414);
-  static const Color elevatedBackground = Color(0xFF1C1C1C);
-  static const Color border = Color(0xFF262626);
+  static const Color secondaryBackground = Color(0xFF121212);
+  static const Color elevatedBackground = Color(0xFF181818);
+  static const Color border = Color(0xFF1F1F1F);
+  static const Color borderSubtle = Color(0xFF171717);
 
-  static const Color primary = Color(0xFFE50914); // Carmesim
-  static const Color secondary = Color(0xFF10B981); // Esmeralda (Receitas)
-  static const Color warning = Color(0xFFF59E0B); // Atenção de limite
+  static const Color primary = Color(0xFFE50914); // Vermelho Carmesim
+  static const Color primaryBright = Color(0xFFFF1F2B);
+  static const Color primaryDeep = Color(0xFFB20710);
+
+  static const Color secondary = Color(0xFF10B981); // Verde Esmeralda discreto
+  static const Color secondaryBright = Color(0xFF10B981);
+  static const Color warning = Color(0xFFF59E0B);
 
   static const Color primaryText = Color(0xFFFFFFFF);
   static const Color secondaryText = Color(0xFFA3A3A3);
-  static const Color mutedText = Color(0xFF666666);
+  static const Color mutedText = Color(0xFF5C5C5C);
 
   static const List<Color> categoryPalette = <Color>[
     Color(0xFFE50914),
@@ -26,6 +33,10 @@ class LotusColors {
     Color(0xFFEC4899),
     Color(0xFF06B6D4),
     Color(0xFFF97316),
+  ];
+
+  static const List<FontFeature> tabularFigures = <FontFeature>[
+    FontFeature.tabularFigures(),
   ];
 }
 
@@ -45,10 +56,18 @@ class LotusTheme {
       outline: LotusColors.border,
     );
 
+    final baseTextTheme = GoogleFonts.interTextTheme(
+      ThemeData.dark().textTheme,
+    ).apply(
+      bodyColor: LotusColors.primaryText,
+      displayColor: LotusColors.primaryText,
+    );
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: colorScheme,
+      textTheme: baseTextTheme,
       scaffoldBackgroundColor: LotusColors.primaryBackground,
       canvasColor: LotusColors.secondaryBackground,
       dividerColor: LotusColors.border,
@@ -63,15 +82,18 @@ class LotusTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: LotusColors.border),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: LotusColors.primaryBackground,
-        hintStyle: const TextStyle(color: LotusColors.secondaryText),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        fillColor: LotusColors.secondaryBackground,
+        hintStyle: const TextStyle(color: LotusColors.mutedText, fontSize: 14),
+        labelStyle:
+            const TextStyle(color: LotusColors.secondaryText, fontSize: 13),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: LotusColors.border),
@@ -82,7 +104,7 @@ class LotusTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: LotusColors.primary, width: 1.5),
+          borderSide: const BorderSide(color: LotusColors.primary, width: 1.2),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
@@ -90,6 +112,7 @@ class LotusTheme {
         backgroundColor: LotusColors.elevatedBackground,
         contentTextStyle: const TextStyle(
           color: LotusColors.primaryText,
+          fontSize: 13,
           fontWeight: FontWeight.w500,
         ),
         shape: RoundedRectangleBorder(
@@ -100,7 +123,7 @@ class LotusTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: LotusColors.secondaryBackground,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: LotusColors.border),
         ),
       ),

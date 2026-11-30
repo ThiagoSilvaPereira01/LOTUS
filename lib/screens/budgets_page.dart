@@ -5,6 +5,7 @@ import '../theme/lotus_theme.dart';
 import '../utils/lotus_formatters.dart';
 import '../widgets/add_edit_category_sheet.dart';
 import '../widgets/month_selector.dart';
+import '../widgets/split_currency_text.dart';
 
 class BudgetsPage extends StatefulWidget {
   const BudgetsPage({
@@ -34,262 +35,285 @@ class _BudgetsPageState extends State<BudgetsPage> {
       totalSpent += store.spentForCategory(cat, _selectedMonth);
     }
     final overallProgress = store.budgetProgress(totalSpent, totalLimit);
+    final overallPct =
+        totalLimit > 0 ? (totalSpent / totalLimit * 100).round() : 0;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          // Header
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final hPad = constraints.maxWidth >= 760 ? 24.0 : 20.0;
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 36),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              const Expanded(
-                child: Text(
-                  'Limites',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: LotusColors.primaryText,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
+              // Clean header
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: <Widget>[
-                  MonthSelector(
-                    selectedMonth: _selectedMonth,
-                    onChanged: (month) =>
-                        setState(() => _selectedMonth = month),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    onPressed: () =>
-                        AddEditCategoryBottomSheet.show(context, store),
-                    icon: const Icon(
-                      Icons.add_circle_outline_rounded,
-                      color: LotusColors.primary,
-                      size: 26,
+                  const Expanded(
+                    child: Text(
+                      'Limites',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: LotusColors.primaryText,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.6,
+                      ),
                     ),
-                    constraints:
-                        const BoxConstraints(minWidth: 36, minHeight: 36),
-                    padding: EdgeInsets.zero,
-                    tooltip: 'Nova categoria',
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      MonthSelector(
+                        selectedMonth: _selectedMonth,
+                        onChanged: (month) =>
+                            setState(() => _selectedMonth = month),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        onPressed: () =>
+                            AddEditCategoryBottomSheet.show(context, store),
+                        icon: const Icon(
+                          Icons.add_rounded,
+                          color: LotusColors.primaryText,
+                          size: 22,
+                        ),
+                        style: IconButton.styleFrom(
+                          backgroundColor: LotusColors.secondaryBackground,
+                          side: const BorderSide(color: LotusColors.border),
+                          fixedSize: const Size(34, 34),
+                          padding: EdgeInsets.zero,
+                        ),
+                        tooltip: 'Nova categoria',
+                      ),
+                    ],
                   ),
                 ],
+              ),
+
+              // Editorial budget total directly on #0A0A0A
+              if (totalLimit > 0) ...<Widget>[
+                const SizedBox(height: 28),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    const Expanded(
+                      child: Text(
+                        'Orçamento total do mês',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: LotusColors.secondaryText,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '$overallPct% usado',
+                      style: TextStyle(
+                        color: overallProgress >= 0.9
+                            ? LotusColors.primary
+                            : LotusColors.secondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: LotusColors.tabularFigures,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: <Widget>[
+                    SplitCurrencyText(
+                      value: totalSpent,
+                      fontSize: 32,
+                      fontWeight: FontWeight.w600,
+                      hide: hideBalance,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        hideBalance
+                            ? '/ R\$ ••••'
+                            : '/ ${LotusFormatters.formatCurrency(totalLimit)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: LotusColors.mutedText,
+                          fontSize: 14,
+                          fontFeatures: LotusColors.tabularFigures,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: LinearProgressIndicator(
+                    value: overallProgress,
+                    minHeight: 4,
+                    backgroundColor: LotusColors.border,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      overallProgress >= 0.9
+                          ? LotusColors.primary
+                          : LotusColors.primaryText,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 28),
+
+              const Text(
+                'Por categoria (toque para editar)',
+                style: TextStyle(
+                  color: LotusColors.mutedText,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Single clean grouped list with razor-thin progress bars
+              Container(
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: LotusColors.secondaryBackground,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: LotusColors.border),
+                ),
+                child: Column(
+                  children: List<Widget>.generate(
+                    expenseCategories.length,
+                    (index) {
+                      final cat = expenseCategories[index];
+                      final spent = store.spentForCategory(cat, _selectedMonth);
+                      final hasLimit = cat.monthlyLimit > 0;
+                      final progress =
+                          store.budgetProgress(spent, cat.monthlyLimit);
+                      final rawPct = hasLimit
+                          ? (spent / cat.monthlyLimit * 100).round()
+                          : 0;
+                      final isCritical = hasLimit && rawPct >= 90;
+                      final barColor =
+                          isCritical ? LotusColors.primary : cat.color;
+
+                      return Column(
+                        children: <Widget>[
+                          Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: () => AddEditCategoryBottomSheet.show(
+                                context,
+                                store,
+                                existing: cat,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 15,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    Row(
+                                      children: <Widget>[
+                                        Text(
+                                          cat.icon,
+                                          style: const TextStyle(fontSize: 18),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Text(
+                                            cat.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: LotusColors.primaryText,
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          hideBalance
+                                              ? 'R\$ ••••'
+                                              : LotusFormatters.formatCurrency(
+                                                  spent,
+                                                ),
+                                          style: const TextStyle(
+                                            color: LotusColors.primaryText,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                            fontFeatures:
+                                                LotusColors.tabularFigures,
+                                          ),
+                                        ),
+                                        if (hasLimit) ...<Widget>[
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            hideBalance
+                                                ? '/ ••••'
+                                                : '/ ${LotusFormatters.formatCurrency(cat.monthlyLimit)}',
+                                            style: TextStyle(
+                                              color: isCritical
+                                                  ? LotusColors.primary
+                                                  : LotusColors.mutedText,
+                                              fontSize: 12,
+                                              fontFeatures:
+                                                  LotusColors.tabularFigures,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    if (hasLimit) ...<Widget>[
+                                      const SizedBox(height: 10),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(3),
+                                        child: LinearProgressIndicator(
+                                          value: progress,
+                                          minHeight: 3.5,
+                                          backgroundColor:
+                                              LotusColors.borderSubtle,
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                            barColor,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (index != expenseCategories.length - 1)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 16),
+                              child: Divider(
+                                height: 1,
+                                thickness: 0.6,
+                                color: LotusColors.border,
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-
-          // Overall Monthly Budget Card
-          if (totalLimit > 0) ...<Widget>[
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: LotusColors.secondaryBackground,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: LotusColors.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      const Expanded(
-                        child: Text(
-                          'Orçamento total do mês',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: LotusColors.secondaryText,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${(totalSpent / totalLimit * 100).round()}% usado',
-                        style: TextStyle(
-                          color: overallProgress >= 0.9
-                              ? LotusColors.primary
-                              : LotusColors.secondary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    hideBalance
-                        ? 'R\$ •••• de R\$ ••••'
-                        : '${LotusFormatters.formatCurrency(totalSpent)} de ${LotusFormatters.formatCurrency(totalLimit)}',
-                    style: const TextStyle(
-                      color: LotusColors.primaryText,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: LinearProgressIndicator(
-                      value: overallProgress,
-                      minHeight: 8,
-                      backgroundColor: LotusColors.border,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        overallProgress >= 0.9
-                            ? LotusColors.primary
-                            : LotusColors.secondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-
-          // Category Budget Cards
-          const Text(
-            'Toque em uma categoria para ajustar o limite',
-            style: TextStyle(
-              color: LotusColors.secondaryText,
-              fontSize: 12,
-            ),
-          ),
-          const SizedBox(height: 10),
-          ...expenseCategories.map((cat) {
-            final spent = store.spentForCategory(cat, _selectedMonth);
-            final hasLimit = cat.monthlyLimit > 0;
-            final progress = store.budgetProgress(spent, cat.monthlyLimit);
-            final rawPct = hasLimit ? (spent / cat.monthlyLimit * 100).round() : 0;
-            final isCritical = hasLimit && rawPct >= 90;
-            final barColor = isCritical
-                ? LotusColors.primary
-                : (rawPct >= 75 ? LotusColors.warning : cat.color);
-
-            return GestureDetector(
-              onTap: () => AddEditCategoryBottomSheet.show(
-                context,
-                store,
-                existing: cat,
-              ),
-              child: Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: LotusColors.secondaryBackground,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: isCritical
-                        ? LotusColors.primary.withValues(alpha: 0.5)
-                        : LotusColors.border,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Container(
-                          width: 40,
-                          height: 40,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: cat.color.withValues(alpha: 0.14),
-                            border: Border.all(
-                              color: cat.color.withValues(alpha: 0.45),
-                            ),
-                          ),
-                          child: Text(
-                            cat.icon,
-                            style: const TextStyle(fontSize: 18),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                cat.name,
-                                style: const TextStyle(
-                                  color: LotusColors.primaryText,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                hasLimit
-                                    ? (hideBalance
-                                        ? 'Limite: R\$ ••••'
-                                        : 'Limite: ${LotusFormatters.formatCurrency(cat.monthlyLimit)}')
-                                    : 'Sem limite mensal definido',
-                                style: const TextStyle(
-                                  color: LotusColors.secondaryText,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: <Widget>[
-                            Text(
-                              hideBalance
-                                  ? 'R\$ ••••'
-                                  : LotusFormatters.formatCurrency(spent),
-                              style: const TextStyle(
-                                color: LotusColors.primaryText,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            if (hasLimit) ...<Widget>[
-                              const SizedBox(height: 2),
-                              Text(
-                                rawPct > 100
-                                    ? 'Estourou ($rawPct%)'
-                                    : '$rawPct% usado',
-                                style: TextStyle(
-                                  color: isCritical
-                                      ? LotusColors.primary
-                                      : LotusColors.secondaryText,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ],
-                    ),
-                    if (hasLimit) ...<Widget>[
-                      const SizedBox(height: 12),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: LinearProgressIndicator(
-                          value: progress,
-                          minHeight: 8,
-                          backgroundColor: LotusColors.border,
-                          valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          }),
-        ],
-      ),
+        );
+      },
     );
   }
 }

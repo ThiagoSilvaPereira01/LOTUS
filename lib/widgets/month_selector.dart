@@ -16,10 +16,11 @@ class MonthSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(
         color: LotusColors.secondaryBackground,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: LotusColors.border),
       ),
       child: Row(
@@ -28,11 +29,10 @@ class MonthSelector extends StatelessWidget {
           IconButton(
             onPressed: () =>
                 onChanged(LotusFormatters.changeMonth(selectedMonth, -1)),
-            icon: const Icon(Icons.chevron_left_rounded, size: 18),
+            icon: const Icon(Icons.chevron_left_rounded, size: 17),
             color: LotusColors.secondaryText,
-            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
-            splashRadius: 16,
             tooltip: 'Mês anterior',
           ),
           Padding(
@@ -41,7 +41,7 @@ class MonthSelector extends StatelessWidget {
               LotusFormatters.formatMonthYear(selectedMonth),
               style: const TextStyle(
                 color: LotusColors.primaryText,
-                fontSize: 13,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -49,11 +49,10 @@ class MonthSelector extends StatelessWidget {
           IconButton(
             onPressed: () =>
                 onChanged(LotusFormatters.changeMonth(selectedMonth, 1)),
-            icon: const Icon(Icons.chevron_right_rounded, size: 18),
+            icon: const Icon(Icons.chevron_right_rounded, size: 17),
             color: LotusColors.secondaryText,
-            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
-            splashRadius: 16,
             tooltip: 'Próximo mês',
           ),
         ],

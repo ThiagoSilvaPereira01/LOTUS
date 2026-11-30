@@ -8,16 +8,33 @@ class ProfileSheet extends StatefulWidget {
   const ProfileSheet({
     super.key,
     required this.store,
+    this.userEmail,
+    this.onSignOut,
+    this.onOpenLogin,
   });
 
   final LotusStore store;
+  final String? userEmail;
+  final VoidCallback? onSignOut;
+  final VoidCallback? onOpenLogin;
 
-  static Future<void> show(BuildContext context, LotusStore store) {
+  static Future<void> show(
+    BuildContext context,
+    LotusStore store, {
+    String? userEmail,
+    VoidCallback? onSignOut,
+    VoidCallback? onOpenLogin,
+  }) {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => ProfileSheet(store: store),
+      builder: (_) => ProfileSheet(
+        store: store,
+        userEmail: userEmail,
+        onSignOut: onSignOut,
+        onOpenLogin: onOpenLogin,
+      ),
     );
   }
 
@@ -120,7 +137,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 ),
                 const SizedBox(height: 16),
 
-                // Storage status
+                // Storage / Account Status
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -154,9 +171,11 @@ class _ProfileSheetState extends State<ProfileSheet> {
                               ),
                             ),
                             const SizedBox(height: 2),
-                            const Text(
-                              'Sem Open Finance, sem leitura de SMS. Para ativar nuvem, rode `flutterfire configure`.',
-                              style: TextStyle(
+                            Text(
+                              store.isCloudSynced && widget.userEmail != null
+                                  ? 'Conta: ${widget.userEmail}'
+                                  : 'Sem Open Finance, sem leitura de SMS. Rode "flutterfire configure" para sincronizar na nuvem.',
+                              style: const TextStyle(
                                 color: LotusColors.secondaryText,
                                 fontSize: 11,
                               ),
@@ -168,6 +187,50 @@ class _ProfileSheetState extends State<ProfileSheet> {
                   ),
                 ),
                 const SizedBox(height: 14),
+
+                // Account action (Sign out or Open Login screen)
+                if (store.isCloudSynced && widget.onSignOut != null) ...<Widget>[
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onSignOut!();
+                    },
+                    icon: const Icon(Icons.logout_rounded, size: 17),
+                    label: const Text('Sair da conta'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: LotusColors.primary,
+                      side: BorderSide(
+                        color: LotusColors.primary.withValues(alpha: 0.5),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ] else if (!store.isCloudSynced &&
+                    widget.onOpenLogin != null) ...<Widget>[
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onOpenLogin!();
+                    },
+                    icon: const Icon(Icons.cloud_upload_outlined, size: 17),
+                    label: const Text('Entrar / Sincronizar na nuvem'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: LotusColors.secondary,
+                      side: BorderSide(
+                        color: LotusColors.secondary.withValues(alpha: 0.45),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
 
                 // Recurring bills manager shortcut
                 OutlinedButton.icon(

@@ -1,11 +1,14 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data/lotus_repository.dart';
+import 'screens/auth_page.dart';
 import 'screens/budgets_page.dart';
 import 'screens/home_page.dart';
 import 'screens/profile_sheet.dart';
 import 'screens/transactions_page.dart';
+import 'services/lotus_auth_service.dart';
 import 'state/lotus_store.dart';
 import 'theme/lotus_theme.dart';
 import 'widgets/add_transaction_sheet.dart';
@@ -14,17 +17,27 @@ import 'widgets/lotus_nav_bar.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
-  final repository = LocalLotusRepository(prefs);
-  final store = LotusStore(repository: repository, prefs: prefs);
-  await store.init();
+  await LotusFirebaseBootstrap.initialize();
 
-  runApp(LotusApp(store: store));
+  runApp(
+    LotusApp(
+      prefs: prefs,
+      authService: LotusAuthService(),
+    ),
+  );
 }
 
 class LotusApp extends StatelessWidget {
-  const LotusApp({super.key, required this.store});
+  const LotusApp({
+    super.key,
+    this.store,
+    this.prefs,
+    this.authService,
+  });
 
-  final LotusStore store;
+  final LotusStore? store;
+  final SharedPreferences? prefs;
+  final LotusAuthService? authService;
 
   @override
   Widget build(BuildContext context) {
@@ -34,15 +47,188 @@ class LotusApp extends StatelessWidget {
       theme: LotusTheme.darkTheme,
       darkTheme: LotusTheme.darkTheme,
       themeMode: ThemeMode.dark,
-      home: LotusShell(store: store),
+      home: store != null
+          ? LotusShell(store: store!)
+          : LotusAuthGate(
+              prefs: prefs!,
+              authService: authService ?? LotusAuthService(),
+            ),
     );
   }
 }
 
+class LotusAuthGate extends StatefulWidget {
+  const LotusAuthGate({
+    super.key,
+    required this.prefs,
+    required this.authService,
+  });
+
+  final SharedPreferences prefs;
+  final LotusAuthService authService;
+
+  @override
+  State<LotusAuthGate> createState() => _LotusAuthGateState();
+}
+
+class _LotusAuthGateState extends State<LotusAuthGate> {
+  static const String _localModePrefKey = 'lotus_prefer_local_mode';
+
+  bool _useLocalMode = false;
+  LotusStore? _activeStore;
+  String? _activeUid;
+  bool _loadingStore = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _useLocalMode = widget.prefs.getBool(_localModePrefKey) ?? false;
+    if (_useLocalMode) {
+      _bootLocalStore();
+    }
+  }
+
+  Future<void> _bootLocalStore() async {
+    if (_activeStore != null && _activeUid == null) return;
+    setState(() => _loadingStore = true);
+    final store = LotusStore(
+      repository: LocalLotusRepository(widget.prefs),
+      prefs: widget.prefs,
+    );
+    await store.init();
+    if (!mounted) return;
+    setState(() {
+      _activeStore = store;
+      _activeUid = null;
+      _loadingStore = false;
+    });
+  }
+
+  Future<void> _bootCloudStore(User user) async {
+    if (_activeStore != null && _activeUid == user.uid) return;
+    setState(() => _loadingStore = true);
+    final store = LotusStore(
+      repository: FirestoreLotusRepository(uid: user.uid),
+      prefs: widget.prefs,
+    );
+    await store.init();
+    final displayName = user.displayName;
+    if (displayName != null && displayName.trim().isNotEmpty) {
+      await store.setUserName(displayName);
+    }
+    if (!mounted) return;
+    setState(() {
+      _activeStore = store;
+      _activeUid = user.uid;
+      _loadingStore = false;
+    });
+  }
+
+  Future<void> _enterLocalMode() async {
+    await widget.prefs.setBool(_localModePrefKey, true);
+    setState(() => _useLocalMode = true);
+    await _bootLocalStore();
+  }
+
+  Future<void> _openLoginScreen() async {
+    await widget.prefs.setBool(_localModePrefKey, false);
+    setState(() {
+      _useLocalMode = false;
+      _activeStore = null;
+      _activeUid = null;
+    });
+  }
+
+  Future<void> _signOut() async {
+    await widget.authService.signOut();
+    await widget.prefs.setBool(_localModePrefKey, false);
+    if (!mounted) return;
+    setState(() {
+      _useLocalMode = false;
+      _activeStore = null;
+      _activeUid = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: widget.authService.authStateChanges(),
+      builder: (context, snapshot) {
+        final user = snapshot.data;
+
+        if (user != null) {
+          if (_activeUid != user.uid && !_loadingStore) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _bootCloudStore(user);
+            });
+          }
+          if (_activeStore == null || _loadingStore || _activeUid != user.uid) {
+            return const _LoadingScaffold();
+          }
+          return LotusShell(
+            store: _activeStore!,
+            userEmail: user.email,
+            onSignOut: _signOut,
+          );
+        }
+
+        if (_useLocalMode) {
+          if (_activeStore == null || _loadingStore) {
+            return const _LoadingScaffold();
+          }
+          return LotusShell(
+            store: _activeStore!,
+            onOpenLogin: _openLoginScreen,
+          );
+        }
+
+        return AuthPage(
+          authService: widget.authService,
+          onContinueLocal: _enterLocalMode,
+        );
+      },
+    );
+  }
+}
+
+class _LoadingScaffold extends StatelessWidget {
+  const _LoadingScaffold();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: LotusColors.primaryBackground,
+      body: Center(
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.2,
+            color: LotusColors.primary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ultra-clean responsive shell:
+/// - Desktop (>= 860px): Stripe/Linear Top Bar + centered 920px canvas.
+/// - Mobile (< 860px): Pure matte #0A0A0A body + flat Apple Bottom Tab Bar.
 class LotusShell extends StatefulWidget {
-  const LotusShell({super.key, required this.store});
+  const LotusShell({
+    super.key,
+    required this.store,
+    this.userEmail,
+    this.onSignOut,
+    this.onOpenLogin,
+  });
 
   final LotusStore store;
+  final String? userEmail;
+  final VoidCallback? onSignOut;
+  final VoidCallback? onOpenLogin;
 
   @override
   State<LotusShell> createState() => _LotusShellState();
@@ -51,76 +237,91 @@ class LotusShell extends StatefulWidget {
 class _LotusShellState extends State<LotusShell> {
   int _currentIndex = 0;
 
+  Widget _buildActivePage() {
+    switch (_currentIndex) {
+      case 1:
+        return TransactionsPage(
+          key: const ValueKey<int>(1),
+          store: widget.store,
+        );
+      case 2:
+        return BudgetsPage(
+          key: const ValueKey<int>(2),
+          store: widget.store,
+        );
+      case 0:
+      default:
+        return HomePage(
+          key: const ValueKey<int>(0),
+          store: widget.store,
+          onViewAllTransactions: () => setState(() => _currentIndex = 1),
+        );
+    }
+  }
+
+  void _openQuickAdd() {
+    AddTransactionBottomSheet.show(context, widget.store);
+  }
+
+  void _openProfile() {
+    ProfileSheet.show(
+      context,
+      widget.store,
+      userEmail: widget.userEmail,
+      onSignOut: widget.onSignOut,
+      onOpenLogin: widget.onOpenLogin,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {
-        final content = Scaffold(
-          backgroundColor: LotusColors.primaryBackground,
-          body: SafeArea(
-            bottom: false,
-            child: Stack(
+        final isDesktop = MediaQuery.sizeOf(context).width >= 860;
+        final animatedPage = AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: _buildActivePage(),
+        );
+
+        if (isDesktop) {
+          return Scaffold(
+            backgroundColor: LotusColors.primaryBackground,
+            body: Column(
               children: <Widget>[
-                IndexedStack(
-                  index: _currentIndex,
-                  children: <Widget>[
-                    HomePage(
-                      store: widget.store,
-                      onViewAllTransactions: () =>
-                          setState(() => _currentIndex = 1),
-                    ),
-                    TransactionsPage(store: widget.store),
-                    BudgetsPage(store: widget.store),
-                  ],
+                LotusTopBar(
+                  currentIndex: _currentIndex,
+                  userName: widget.store.userName,
+                  onSelectTab: (index) =>
+                      setState(() => _currentIndex = index),
+                  onQuickAdd: _openQuickAdd,
+                  onOpenProfile: _openProfile,
                 ),
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: LotusNavBar(
-                    currentIndex: _currentIndex,
-                    onSelectTab: (index) =>
-                        setState(() => _currentIndex = index),
-                    onQuickAdd: () =>
-                        AddTransactionBottomSheet.show(context, widget.store),
-                    onOpenProfile: () =>
-                        ProfileSheet.show(context, widget.store),
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 920),
+                      child: animatedPage,
+                    ),
                   ),
                 ),
               ],
             ),
-          ),
-        );
+          );
+        }
 
-        // On wide web/desktop screens, present Lotus centered in a clean mobile frame.
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth <= 520) return content;
-            return ColoredBox(
-              color: const Color(0xFF050505),
-              child: Center(
-                child: Container(
-                  width: 430,
-                  height: constraints.maxHeight > 860
-                      ? 860
-                      : constraints.maxHeight,
-                  clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(
-                    color: LotusColors.primaryBackground,
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(color: LotusColors.border),
-                    boxShadow: <BoxShadow>[
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.7),
-                        blurRadius: 40,
-                        spreadRadius: 4,
-                      ),
-                    ],
-                  ),
-                  child: content,
-                ),
-              ),
-            );
-          },
+        return Scaffold(
+          backgroundColor: LotusColors.primaryBackground,
+          body: SafeArea(
+            bottom: false,
+            child: animatedPage,
+          ),
+          bottomNavigationBar: LotusNavBar(
+            currentIndex: _currentIndex,
+            onSelectTab: (index) => setState(() => _currentIndex = index),
+            onQuickAdd: _openQuickAdd,
+            onOpenProfile: _openProfile,
+          ),
         );
       },
     );

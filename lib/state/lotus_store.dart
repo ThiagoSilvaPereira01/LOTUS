@@ -32,6 +32,18 @@ class MonthlyCashflowPoint {
   final double expense;
 }
 
+class UpcomingCreditBill {
+  const UpcomingCreditBill({
+    required this.month,
+    required this.amount,
+    required this.itemCount,
+  });
+
+  final DateTime month;
+  final double amount;
+  final int itemCount;
+}
+
 /// Central App State for Lotus (analogous to FlutterFlow App State + Queries).
 class LotusStore extends ChangeNotifier {
   LotusStore({
@@ -408,6 +420,47 @@ class LotusStore extends ChangeNotifier {
         month: month,
         income: monthlyTotal(month, 'receita'),
         expense: monthlyTotal(month, 'despesa'),
+      );
+    });
+  }
+
+  /// Fraction of income saved in [month] (can be negative if spent > income).
+  double savingsRateForMonth(DateTime month) {
+    final income = monthlyTotal(month, 'receita');
+    final expense = monthlyTotal(month, 'despesa');
+    if (income <= 0) return 0.0;
+    return (income - expense) / income;
+  }
+
+  /// Largest spending category in [month], or null if no expenses exist.
+  CategoryChartSlice? topExpenseCategory(DateTime month) {
+    final slices = expenseSlicesForMonth(month);
+    return slices.isEmpty ? null : slices.first;
+  }
+
+  /// Upcoming credit-card expenses (installments or scheduled credit items)
+  /// across the next [monthsAhead] months after [anchorMonth].
+  List<UpcomingCreditBill> upcomingCreditBills(
+    DateTime anchorMonth, {
+    int monthsAhead = 3,
+  }) {
+    return List<UpcomingCreditBill>.generate(monthsAhead, (index) {
+      final month = LotusFormatters.changeMonth(anchorMonth, index + 1);
+      var total = 0.0;
+      var count = 0;
+      for (final tx in _transactions) {
+        if (tx.isExpense &&
+            tx.paymentMethod == 'Crédito' &&
+            tx.date.year == month.year &&
+            tx.date.month == month.month) {
+          total += tx.amount;
+          count++;
+        }
+      }
+      return UpcomingCreditBill(
+        month: month,
+        amount: total,
+        itemCount: count,
       );
     });
   }

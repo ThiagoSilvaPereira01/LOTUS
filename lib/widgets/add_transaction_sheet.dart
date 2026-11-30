@@ -16,15 +16,18 @@ class AddTransactionBottomSheet extends StatefulWidget {
     super.key,
     required this.store,
     this.existing,
+    this.initialType = 'despesa',
   });
 
   final LotusStore store;
   final LotusTransaction? existing;
+  final String initialType;
 
   static Future<void> show(
     BuildContext context,
     LotusStore store, {
     LotusTransaction? existing,
+    String initialType = 'despesa',
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -33,6 +36,7 @@ class AddTransactionBottomSheet extends StatefulWidget {
       builder: (_) => AddTransactionBottomSheet(
         store: store,
         existing: existing,
+        initialType: initialType,
       ),
     );
   }
@@ -98,7 +102,8 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
     } else {
       _amountController = TextEditingController();
       _descriptionController = TextEditingController();
-      _selectedType = 'despesa';
+      _selectedType =
+          widget.initialType == 'receita' ? 'receita' : 'despesa';
       _selectedPaymentMethod = 'Pix';
       _selectedDate = DateTime.now();
       _isRecurring = false;
