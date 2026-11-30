@@ -1,0 +1,180 @@
+import 'dart:convert';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/lotus_category.dart';
+import '../models/lotus_transaction.dart';
+
+/// Persistence contract supporting both offline-first local storage
+/// and Firebase Firestore (`users/{uid}/transactions` & `users/{uid}/categories`).
+abstract class LotusRepository {
+  bool get isCloudSynced;
+
+  Future<List<LotusCategory>> loadCategories();
+  Future<void> saveCategory(LotusCategory category);
+  Future<void> deleteCategory(String categoryId);
+
+  Future<List<LotusTransaction>> loadTransactions();
+  Future<void> saveTransaction(LotusTransaction transaction);
+  Future<void> deleteTransaction(String transactionId);
+  Future<void> clearAllTransactions();
+}
+
+/// Persists all Lotus data locally in SharedPreferences (100% manual & private).
+class LocalLotusRepository implements LotusRepository {
+  LocalLotusRepository(this._prefs);
+
+  final SharedPreferences _prefs;
+
+  static const String _categoriesKey = 'lotus_categories_v1';
+  static const String _transactionsKey = 'lotus_transactions_v1';
+
+  @override
+  bool get isCloudSynced => false;
+
+  @override
+  Future<List<LotusCategory>> loadCategories() async {
+    final raw = _prefs.getString(_categoriesKey);
+    if (raw == null || raw.isEmpty) return <LotusCategory>[];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => LotusCategory.fromMap(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> _persistCategories(List<LotusCategory> categories) async {
+    final encoded = jsonEncode(categories.map((c) => c.toMap()).toList());
+    await _prefs.setString(_categoriesKey, encoded);
+  }
+
+  @override
+  Future<void> saveCategory(LotusCategory category) async {
+    final current = await loadCategories();
+    final idx = current.indexWhere((c) => c.id == category.id);
+    if (idx >= 0) {
+      current[idx] = category;
+    } else {
+      current.add(category);
+    }
+    await _persistCategories(current);
+  }
+
+  @override
+  Future<void> deleteCategory(String categoryId) async {
+    final current = await loadCategories();
+    current.removeWhere((c) => c.id == categoryId);
+    await _persistCategories(current);
+  }
+
+  @override
+  Future<List<LotusTransaction>> loadTransactions() async {
+    final raw = _prefs.getString(_transactionsKey);
+    if (raw == null || raw.isEmpty) return <LotusTransaction>[];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map(
+          (e) => LotusTransaction.fromMap(Map<String, dynamic>.from(e as Map)),
+        )
+        .toList();
+  }
+
+  Future<void> _persistTransactions(List<LotusTransaction> transactions) async {
+    final encoded = jsonEncode(transactions.map((t) => t.toMap()).toList());
+    await _prefs.setString(_transactionsKey, encoded);
+  }
+
+  @override
+  Future<void> saveTransaction(LotusTransaction transaction) async {
+    final current = await loadTransactions();
+    final idx = current.indexWhere((t) => t.id == transaction.id);
+    if (idx >= 0) {
+      current[idx] = transaction;
+    } else {
+      current.add(transaction);
+    }
+    await _persistTransactions(current);
+  }
+
+  @override
+  Future<void> deleteTransaction(String transactionId) async {
+    final current = await loadTransactions();
+    current.removeWhere((t) => t.id == transactionId);
+    await _persistTransactions(current);
+  }
+
+  @override
+  Future<void> clearAllTransactions() async {
+    await _prefs.remove(_transactionsKey);
+  }
+}
+
+/// Ready-to-connect Firebase Firestore repository matching the subcollection schema:
+/// `users/{uid}/categories` and `users/{uid}/transactions`.
+class FirestoreLotusRepository implements LotusRepository {
+  FirestoreLotusRepository({
+    required this.uid,
+    FirebaseFirestore? firestore,
+  }) : _firestore = firestore ?? FirebaseFirestore.instance;
+
+  final String uid;
+  final FirebaseFirestore _firestore;
+
+  @override
+  bool get isCloudSynced => true;
+
+  CollectionReference<Map<String, dynamic>> get _categoriesCol =>
+      _firestore.collection('users').doc(uid).collection('categories');
+
+  CollectionReference<Map<String, dynamic>> get _transactionsCol =>
+      _firestore.collection('users').doc(uid).collection('transactions');
+
+  @override
+  Future<List<LotusCategory>> loadCategories() async {
+    final snap = await _categoriesCol.get();
+    return snap.docs
+        .map((doc) => LotusCategory.fromMap(doc.data(), docId: doc.id))
+        .toList();
+  }
+
+  @override
+  Future<void> saveCategory(LotusCategory category) async {
+    await _categoriesCol.doc(category.id).set(category.toMap());
+  }
+
+  @override
+  Future<void> deleteCategory(String categoryId) async {
+    await _categoriesCol.doc(categoryId).delete();
+  }
+
+  @override
+  Future<List<LotusTransaction>> loadTransactions() async {
+    final snap =
+        await _transactionsCol.orderBy('date', descending: true).get();
+    return snap.docs
+        .map((doc) => LotusTransaction.fromMap(doc.data(), docId: doc.id))
+        .toList();
+  }
+
+  @override
+  Future<void> saveTransaction(LotusTransaction transaction) async {
+    await _transactionsCol
+        .doc(transaction.id)
+        .set(transaction.toMap(forFirestore: true));
+  }
+
+  @override
+  Future<void> deleteTransaction(String transactionId) async {
+    await _transactionsCol.doc(transactionId).delete();
+  }
+
+  @override
+  Future<void> clearAllTransactions() async {
+    final snap = await _transactionsCol.get();
+    final batch = _firestore.batch();
+    for (final doc in snap.docs) {
+      batch.delete(doc.reference);
+    }
+    await batch.commit();
+  }
+}
