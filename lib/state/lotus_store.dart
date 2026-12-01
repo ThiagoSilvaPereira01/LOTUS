@@ -286,7 +286,7 @@ class LotusStore extends ChangeNotifier {
     }
   }
 
-  /// Batch-imports reviewed bank statement items from .OFX / .CSV.
+  /// Batch-imports reviewed bank statement items from .PDF / .OFX / .CSV.
   Future<int> importParsedTransactions(
     List<ParsedBankTransaction> items, {
     String accountId = 'acc_inter',

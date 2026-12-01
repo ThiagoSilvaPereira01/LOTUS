@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,8 +9,8 @@ import '../theme/lotus_theme.dart';
 import '../utils/bank_statement_parser.dart';
 import '../utils/lotus_formatters.dart';
 
-/// Minimalist Bottom Sheet to import .OFX / .CSV statements from
-/// Banco Inter, Bradesco, Mercado Pago, or any standard Brazilian bank.
+/// Minimalist Bottom Sheet to import .PDF / .OFX / .CSV statements from
+/// Banco Inter, Bradesco, Mercado Pago, Nubank, or any standard Brazilian bank.
 class ImportStatementSheet extends StatefulWidget {
   const ImportStatementSheet({
     super.key,
@@ -46,9 +48,9 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
 
     try {
       final picked = await FilePicker.pickFile(
-        dialogTitle: 'Selecionar extrato (.OFX ou .CSV)',
+        dialogTitle: 'Selecionar extrato (.PDF, .OFX ou .CSV)',
         type: FileType.custom,
-        allowedExtensions: <String>['ofx', 'csv'],
+        allowedExtensions: <String>['pdf', 'ofx', 'csv'],
       );
       if (picked == null) {
         if (mounted) setState(() => _isLoading = false);
@@ -56,21 +58,33 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
       }
 
       final bytes = await picked.readAsBytes();
-      final text = BankStatementParser.decodeBytes(bytes);
-      final parsed = BankStatementParser.parse(
+      final parsed = await _parseWithPasswordPrompt(
         filename: picked.name,
-        content: text,
-        categories: widget.store.categories,
-        existingTransactions: widget.store.transactions,
+        bytes: bytes,
       );
 
       if (!mounted) return;
+      if (parsed == null) {
+        setState(() => _isLoading = false);
+        return;
+      }
+
+      if (parsed.isPdfWithoutText) {
+        setState(() {
+          _isLoading = false;
+          _result = null;
+          _errorMessage =
+              'Não encontramos texto selecionável em "${picked.name}". Este PDF parece ser uma imagem escaneada. Baixe o extrato digital em PDF, OFX ou CSV diretamente no app/site do banco.';
+        });
+        return;
+      }
+
       if (parsed.items.isEmpty) {
         setState(() {
           _isLoading = false;
           _result = null;
           _errorMessage =
-              'Não encontramos lançamentos válidos em "${picked.name}". Verifique se é um extrato .OFX ou .CSV do banco.';
+              'Não encontramos lançamentos válidos em "${picked.name}". Verifique se é um extrato .PDF, .OFX ou .CSV do banco.';
         });
         return;
       }
@@ -78,7 +92,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
       setState(() {
         _fileName = picked.name;
         _result = parsed;
-        _selectedAccountId = parsed.detectedAccountId;
+        _selectedAccountId = _resolveAccountId(parsed);
         _isLoading = false;
       });
     } catch (e) {
@@ -88,6 +102,76 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
         _errorMessage = 'Erro ao ler arquivo: $e';
       });
     }
+  }
+
+  Future<BankParseResult?> _parseWithPasswordPrompt({
+    required String filename,
+    required Uint8List bytes,
+  }) async {
+    String? password;
+    while (true) {
+      try {
+        return BankStatementParser.parseBytes(
+          filename: filename,
+          bytes: bytes,
+          categories: widget.store.categories,
+          existingTransactions: widget.store.transactions,
+          pdfPassword: password,
+        );
+      } on PdfPasswordRequiredException catch (e) {
+        if (!mounted) return null;
+        final entered = await _askPdfPassword(
+          filename: filename,
+          wrongPassword: e.wrongPassword,
+        );
+        if (entered == null) return null;
+        password = entered;
+      }
+    }
+  }
+
+  Future<String?> _askPdfPassword({
+    required String filename,
+    required bool wrongPassword,
+  }) {
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (_) => _PdfPasswordDialog(
+        filename: filename,
+        wrongPassword: wrongPassword,
+      ),
+    );
+  }
+
+  String _resolveAccountId(BankParseResult parsed) {
+    final accounts = widget.store.accounts;
+    if (accounts.isEmpty) return parsed.detectedAccountId;
+
+    final lowerSource = parsed.sourceLabel.toLowerCase();
+    for (final acc in accounts) {
+      final accName = acc.name.toLowerCase().trim();
+      if (accName.isNotEmpty && lowerSource.contains(accName)) {
+        return acc.id;
+      }
+    }
+
+    if (accounts.any((a) => a.id == parsed.detectedAccountId)) {
+      return parsed.detectedAccountId;
+    }
+    return accounts.first.id;
+  }
+
+  void _toggleItemType(ParsedBankTransaction item) {
+    final nextType = item.type == 'receita' ? 'despesa' : 'receita';
+    setState(() {
+      item.type = nextType;
+      item.suggestedCategory = BankStatementParser.suggestCategory(
+        description: item.description,
+        type: nextType,
+        categories: widget.store.categories,
+      );
+    });
   }
 
   Future<void> _pickCategoryForItem(ParsedBankTransaction item) async {
@@ -226,7 +310,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Compatível com Inter (.OFX / .CSV), Bradesco (.OFX / .CSV) e Mercado Pago (.CSV).',
+                'Compatível com PDF, OFX e CSV (Inter, Bradesco, Mercado Pago, Nubank e outros).',
                 style: TextStyle(
                   color: LotusColors.secondaryText,
                   fontSize: 12.5,
@@ -262,7 +346,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                           )
                         else
                           const Icon(
-                            Icons.upload_file_rounded,
+                            Icons.picture_as_pdf_rounded,
                             size: 32,
                             color: LotusColors.primary,
                           ),
@@ -270,7 +354,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                         Text(
                           _isLoading
                               ? 'Lendo extrato...'
-                              : 'Escolher arquivo .OFX ou .CSV',
+                              : 'Escolher arquivo .PDF, .OFX ou .CSV',
                           style: const TextStyle(
                             color: LotusColors.primaryText,
                             fontSize: 14.5,
@@ -537,20 +621,34 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                                   ),
                                 ),
                                 const SizedBox(width: 8),
-                                Text(
-                                  LotusFormatters.formatCurrency(
-                                    item.type == 'receita'
-                                        ? item.amount
-                                        : -item.amount,
-                                    showPlus: item.type == 'receita',
-                                  ),
-                                  style: TextStyle(
-                                    color: item.selected
-                                        ? amountColor
-                                        : LotusColors.mutedText,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: LotusColors.tabularFigures,
+                                Tooltip(
+                                  message: 'Toque para alternar receita/despesa',
+                                  child: InkWell(
+                                    onTap: () => _toggleItemType(item),
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 2,
+                                      ),
+                                      child: Text(
+                                        LotusFormatters.formatCurrency(
+                                          item.type == 'receita'
+                                              ? item.amount
+                                              : -item.amount,
+                                          showPlus: item.type == 'receita',
+                                        ),
+                                        style: TextStyle(
+                                          color: item.selected
+                                              ? amountColor
+                                              : LotusColors.mutedText,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          fontFeatures:
+                                              LotusColors.tabularFigures,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -561,7 +659,16 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 6),
+                const Text(
+                  'Dica: toque na categoria ou no valor para ajustar antes de importar.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: LotusColors.mutedText,
+                    fontSize: 11,
+                  ),
+                ),
+                const SizedBox(height: 10),
 
                 SizedBox(
                   height: 48,
@@ -596,6 +703,137 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
   }
 }
 
+class _PdfPasswordDialog extends StatefulWidget {
+  const _PdfPasswordDialog({
+    required this.filename,
+    required this.wrongPassword,
+  });
+
+  final String filename;
+  final bool wrongPassword;
+
+  @override
+  State<_PdfPasswordDialog> createState() => _PdfPasswordDialogState();
+}
+
+class _PdfPasswordDialogState extends State<_PdfPasswordDialog> {
+  final TextEditingController _controller = TextEditingController();
+  bool _obscure = true;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _controller.text;
+    if (text.isNotEmpty) {
+      Navigator.of(context).pop(text);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: LotusColors.secondaryBackground,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: LotusColors.border),
+      ),
+      title: const Text(
+        'PDF protegido por senha',
+        style: TextStyle(
+          color: LotusColors.primaryText,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Digite a senha para abrir "${widget.filename}" (geralmente os primeiros dígitos do seu CPF).',
+            style: const TextStyle(
+              color: LotusColors.secondaryText,
+              fontSize: 12.5,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            obscureText: _obscure,
+            style: const TextStyle(color: LotusColors.primaryText),
+            decoration: InputDecoration(
+              hintText: 'Senha do PDF',
+              hintStyle: const TextStyle(color: LotusColors.mutedText),
+              filled: true,
+              fillColor: LotusColors.primaryBackground,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 12,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: LotusColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: LotusColors.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: LotusColors.primary),
+              ),
+              suffixIcon: IconButton(
+                onPressed: () => setState(() => _obscure = !_obscure),
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  color: LotusColors.secondaryText,
+                  size: 18,
+                ),
+              ),
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+          if (widget.wrongPassword) ...<Widget>[
+            const SizedBox(height: 8),
+            const Text(
+              'Senha incorreta. Tente novamente.',
+              style: TextStyle(
+                color: LotusColors.primary,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(
+            foregroundColor: LotusColors.secondaryText,
+          ),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          style: FilledButton.styleFrom(
+            backgroundColor: LotusColors.primary,
+            foregroundColor: LotusColors.primaryText,
+          ),
+          child: const Text('Desbloquear'),
+        ),
+      ],
+    );
+  }
+}
+
 class _BankTipCard extends StatelessWidget {
   const _BankTipCard();
 
@@ -621,9 +859,9 @@ class _BankTipCard extends StatelessWidget {
           ),
           SizedBox(height: 6),
           Text(
-            '• Inter: Extrato → Exportar → OFX ou CSV\n'
-            '• Bradesco: Internet Banking → Saldos e Extratos → Salvar OFX/CSV\n'
-            '• Mercado Pago: Atividade → Relatórios → Exportar CSV',
+            '• Inter: Extrato → Exportar → PDF, OFX ou CSV\n'
+            '• Bradesco: App ou Internet Banking → Extratos → Salvar PDF, OFX ou CSV\n'
+            '• Mercado Pago / Nubank: Extrato da conta → Exportar PDF ou CSV',
             style: TextStyle(
               color: LotusColors.mutedText,
               fontSize: 11.5,

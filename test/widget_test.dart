@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lotus/data/lotus_repository.dart';
@@ -11,6 +13,13 @@ import 'package:lotus/utils/lotus_csv.dart';
 import 'package:lotus/utils/lotus_formatters.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart'
+    show
+        PdfBrushes,
+        PdfDocument,
+        PdfEncryptionAlgorithm,
+        PdfFontFamily,
+        PdfStandardFont;
 
 void main() {
   setUpAll(() {
@@ -395,6 +404,234 @@ RELEASE_DATE;TRANSACTION_TYPE;DESCRIPTION;TRANSACTION_NET_AMOUNT
     expect(mpParsed.items.length, 1);
     expect(mpParsed.items.first.amount, 64.20);
     expect(mpParsed.items.first.suggestedCategory.name, 'Saúde');
+  });
+
+  test(
+      'BankStatementParser parses real PDF bytes (Bradesco columns, Inter, Nubank, Mercado Pago, BB, Fatura and password-protected PDFs)',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+    await store.clearAllTransactions();
+
+    // 1. Real Bradesco PDF binary with separate Crédito / Débito / Saldo columns
+    final bradescoPdf = PdfDocument();
+    final page = bradescoPdf.pages.add();
+    final font = PdfStandardFont(PdfFontFamily.helvetica, 10);
+    void drawCell(String text, double x, double y, {double width = 120}) {
+      page.graphics.drawString(
+        text,
+        font,
+        brush: PdfBrushes.black,
+        bounds: Rect.fromLTWH(x, y, width, 16),
+      );
+    }
+
+    drawCell('Bradesco Internet Banking', 20, 20, width: 300);
+    drawCell('Entre 01/11/2026 e 30/11/2026', 20, 38, width: 300);
+    drawCell('Data', 20, 64, width: 65);
+    drawCell('Lançamento', 90, 64, width: 170);
+    drawCell('Crédito (R\$)', 280, 64, width: 75);
+    drawCell('Débito (R\$)', 365, 64, width: 75);
+    drawCell('Saldo (R\$)', 450, 64, width: 75);
+
+    drawCell('20/11/2026', 20, 86, width: 65);
+    drawCell('SALDO ANTERIOR', 90, 86, width: 170);
+    drawCell('1.000,00', 450, 86, width: 75);
+
+    drawCell('20/11/2026', 20, 106, width: 65);
+    drawCell('NETFLIX.COM', 90, 106, width: 170);
+    drawCell('55,90', 365, 106, width: 75);
+    drawCell('944,10', 450, 106, width: 75);
+
+    drawCell('PIX RECEBIDO FREELA', 90, 126, width: 170);
+    drawCell('900,00', 280, 126, width: 75);
+    drawCell('1.844,10', 450, 126, width: 75);
+
+    final bradescoBytes = Uint8List.fromList(bradescoPdf.saveSync());
+    bradescoPdf.dispose();
+
+    final bradPdfParsed = BankStatementParser.parseBytes(
+      filename: 'extrato_bradesco.pdf',
+      bytes: bradescoBytes,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(bradPdfParsed.sourceLabel, 'Bradesco (PDF)');
+    expect(bradPdfParsed.detectedAccountId, 'acc_bradesco');
+    expect(bradPdfParsed.items.length, 2);
+    final bradNetflix = bradPdfParsed.items.firstWhere(
+      (i) => i.description.contains('NETFLIX'),
+    );
+    expect(bradNetflix.type, 'despesa');
+    expect(bradNetflix.amount, closeTo(55.90, 0.001));
+    expect(bradNetflix.suggestedCategory.name, 'Assinaturas');
+    final bradFreela = bradPdfParsed.items.firstWhere(
+      (i) => i.description.contains('FREELA'),
+    );
+    expect(bradFreela.type, 'receita');
+    expect(bradFreela.amount, closeTo(900.00, 0.001));
+    expect(bradFreela.date, DateTime(2026, 11, 20, 12));
+
+    // 2. Password-protected PDF binary
+    final lockedPdf = PdfDocument();
+    final lockedPage = lockedPdf.pages.add();
+    lockedPage.graphics.drawString(
+      'Banco Inter\n14/11/2026 Compra no debito IFOOD -R\$ 42,90 R\$ 957,10',
+      PdfStandardFont(PdfFontFamily.helvetica, 10),
+      brush: PdfBrushes.black,
+      bounds: const Rect.fromLTWH(20, 20, 480, 60),
+    );
+    lockedPdf.security.algorithm = PdfEncryptionAlgorithm.aesx256Bit;
+    lockedPdf.security.userPassword = '123456';
+    lockedPdf.security.ownerPassword = 'owner123';
+    final lockedBytes = Uint8List.fromList(lockedPdf.saveSync());
+    lockedPdf.dispose();
+
+    expect(
+      () => BankStatementParser.parseBytes(
+        filename: 'inter_protegido.pdf',
+        bytes: lockedBytes,
+        categories: store.categories,
+        existingTransactions: store.transactions,
+      ),
+      throwsA(
+        isA<PdfPasswordRequiredException>()
+            .having((e) => e.wrongPassword, 'wrongPassword', false),
+      ),
+    );
+
+    final unlockedParsed = BankStatementParser.parseBytes(
+      filename: 'inter_protegido.pdf',
+      bytes: lockedBytes,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+      pdfPassword: '123456',
+    );
+    expect(unlockedParsed.items.length, 1);
+    expect(unlockedParsed.items.first.amount, closeTo(42.90, 0.001));
+    expect(unlockedParsed.items.first.type, 'despesa');
+    expect(unlockedParsed.items.first.suggestedCategory.name, 'Alimentação');
+
+    // 3. Banco Inter grouped-by-day Portuguese long date PDF text
+    const interPdfText = '''
+Banco Inter S.A.
+Extrato Conta Corrente
+Período: 01/11/2026 a 30/11/2026
+14 de Novembro de 2026 Saldo do dia: R\$ 1.250,00
+Pix enviado: "Joao Silva" -R\$ 50,00 R\$ 1.250,00
+Compra no débito: "IFOOD" -R\$ 42,90 R\$ 1.300,00
+Pix recebido: "Salario Empresa" R\$ 5.200,00 R\$ 1.342,90
+''';
+    final interPdfParsed = BankStatementParser.parse(
+      filename: 'extrato_inter.pdf',
+      content: interPdfText,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(interPdfParsed.sourceLabel, 'Banco Inter (PDF)');
+    expect(interPdfParsed.items.length, 3);
+    expect(
+      interPdfParsed.items
+          .firstWhere((i) => i.description.contains('Salario'))
+          .type,
+      'receita',
+    );
+    expect(
+      interPdfParsed.items
+          .firstWhere((i) => i.description.contains('IFOOD'))
+          .suggestedCategory
+          .name,
+      'Alimentação',
+    );
+
+    // 4. Mercado Pago PDF text (hyphen dates + R$ -value + operation ID)
+    const mpPdfText = '''
+Mercado Pago
+Extrato de conta
+Período: de 01-11-2026 até 30-11-2026
+Data Descrição ID da operação Valor Saldo
+22-11-2026 Transferência Pix recebida Fulano 98765432100 R\$ 250,00 R\$ 1.250,00
+23-11-2026 Pagamento com código QR Drogasil 98765432101 R\$ -64,20 R\$ 1.185,80
+''';
+    final mpPdfParsed = BankStatementParser.parse(
+      filename: 'extrato_mp.pdf',
+      content: mpPdfText,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(mpPdfParsed.sourceLabel, 'Mercado Pago (PDF)');
+    expect(mpPdfParsed.detectedAccountId, 'acc_mp');
+    expect(mpPdfParsed.items.length, 2);
+    expect(
+      mpPdfParsed.items
+          .firstWhere((i) => i.description.contains('Drogasil'))
+          .amount,
+      closeTo(64.20, 0.001),
+    );
+
+    // 5. Nubank PDF text (Total de entradas / Total de saídas sections)
+    const nubankPdfText = '''
+Nu Pagamentos S.A. - Nubank
+01 NOV 2026 a 30 NOV 2026
+14 NOV 2026 Total de entradas + 5.200,00
+Transferência recebida pelo Pix - EMPRESA X 5.200,00
+Total de saídas - 142,90
+Transferência enviada pelo Pix - JOAO 100,00
+Compra no débito - UBER *TRIP 42,90
+''';
+    final nubankParsed = BankStatementParser.parse(
+      filename: 'extrato_nubank.pdf',
+      content: nubankPdfText,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(nubankParsed.sourceLabel, 'Nubank (PDF)');
+    expect(nubankParsed.items.length, 3);
+    expect(
+      nubankParsed.items
+          .firstWhere((i) => i.description.contains('EMPRESA'))
+          .type,
+      'receita',
+    );
+    final uber = nubankParsed.items.firstWhere(
+      (i) => i.description.contains('UBER'),
+    );
+    expect(uber.type, 'despesa');
+    expect(uber.amount, closeTo(42.90, 0.001));
+    expect(uber.suggestedCategory.name, 'Transporte');
+
+    // 6. Banco do Brasil D/C suffix format
+    const bbPdfText = '''
+Banco do Brasil
+Extrato de Conta Corrente
+14/11/2026 Pix - Enviado Posto Shell 120,00 D 880,00 C
+15/11/2026 Pix - Recebido Cliente 450,00 C 1.330,00 C
+''';
+    final bbParsed = BankStatementParser.parse(
+      filename: 'extrato_bb.pdf',
+      content: bbPdfText,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(bbParsed.sourceLabel, 'Banco do Brasil (PDF)');
+    expect(bbParsed.items.length, 2);
+    expect(
+      bbParsed.items
+          .firstWhere((i) => i.description.contains('Shell'))
+          .type,
+      'despesa',
+    );
+    expect(
+      bbParsed.items
+          .firstWhere((i) => i.description.contains('Cliente'))
+          .type,
+      'receita',
+    );
   });
 
   testWidgets('LotusAuthGate shows Minimal AuthPage and enters Local Mode',

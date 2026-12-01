@@ -160,7 +160,7 @@ class _TransactionsPageState extends State<TransactionsPage> {
                               minHeight: 34,
                             ),
                             padding: EdgeInsets.zero,
-                            tooltip: 'Importar extrato (.OFX / .CSV)',
+                            tooltip: 'Importar extrato (.PDF / .OFX / .CSV)',
                           ),
                           IconButton(
                             onPressed: () => _exportCsv(filtered),

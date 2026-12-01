@@ -355,14 +355,14 @@ class _ProfileSheetState extends State<ProfileSheet> {
                   const SizedBox(height: 10),
                 ],
 
-                // Import bank statement (.OFX / .CSV)
+                // Import bank statement (.PDF / .OFX / .CSV)
                 OutlinedButton.icon(
                   onPressed: () {
                     Navigator.of(context).pop();
                     ImportStatementSheet.show(context, store);
                   },
                   icon: const Icon(Icons.upload_file_rounded, size: 17),
-                  label: const Text('Importar extrato (Inter / Bradesco / MP)'),
+                  label: const Text('Importar extrato (PDF / OFX / CSV)'),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: LotusColors.primaryText,
                     side: const BorderSide(color: LotusColors.border),

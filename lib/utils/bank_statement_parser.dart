@@ -1,10 +1,27 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show Color;
+import 'dart:ui' show Color, Rect;
+
+import 'package:syncfusion_flutter_pdf/pdf.dart'
+    show PdfDocument, PdfTextExtractor, TextLine;
 
 import '../models/lotus_category.dart';
 import '../models/lotus_transaction.dart';
 import 'lotus_formatters.dart';
+
+/// Thrown when an encrypted/password-protected PDF bank statement is opened
+/// without a valid password.
+class PdfPasswordRequiredException implements Exception {
+  const PdfPasswordRequiredException({this.wrongPassword = false});
+
+  final bool wrongPassword;
+
+  @override
+  String toString() => wrongPassword
+      ? 'Senha incorreta para abrir o PDF.'
+      : 'Este PDF é protegido por senha.';
+}
 
 class ParsedBankTransaction {
   ParsedBankTransaction({
@@ -19,7 +36,7 @@ class ParsedBankTransaction {
   });
 
   final DateTime date;
-  final String type; // "receita" or "despesa"
+  String type; // "receita" or "despesa"
   final double amount;
   final String description;
   final String paymentMethod;
@@ -33,23 +50,73 @@ class BankParseResult {
     required this.sourceLabel,
     required this.detectedAccountId,
     required this.items,
+    this.isPdfWithoutText = false,
   });
 
   final String sourceLabel;
   final String detectedAccountId;
   final List<ParsedBankTransaction> items;
 
+  /// True when a PDF file was opened successfully but had no extractable text
+  /// (e.g. a scanned image PDF).
+  final bool isPdfWithoutText;
+
   int get duplicateCount => items.where((i) => i.isDuplicate).length;
   int get newCount => items.where((i) => !i.isDuplicate).length;
 }
 
 /// Multi-bank statement parser calibrated for Brazilian banks:
-/// - Banco Inter (.OFX and .CSV)
-/// - Bradesco (.OFX and .CSV with split Crédito / Débito columns)
-/// - Mercado Pago (.CSV activity reports)
-/// - Generic .OFX / .CSV Brazilian bank exports
+/// - Banco Inter (.PDF, .OFX, .CSV)
+/// - Bradesco (.PDF, .OFX, .CSV with split Crédito / Débito columns)
+/// - Mercado Pago (.PDF, .CSV activity reports)
+/// - Nubank, Itaú, Santander, Banco do Brasil, Caixa, C6 Bank, PicPay
+/// - Generic .PDF / .OFX / .CSV Brazilian bank exports
 class BankStatementParser {
   BankStatementParser._();
+
+  static const Map<String, int> _ptMonths = <String, int>{
+    'jan': 1,
+    'janeiro': 1,
+    'fev': 2,
+    'fevereiro': 2,
+    'mar': 3,
+    'marco': 3,
+    'abr': 4,
+    'abril': 4,
+    'mai': 5,
+    'maio': 5,
+    'jun': 6,
+    'junho': 6,
+    'jul': 7,
+    'julho': 7,
+    'ago': 8,
+    'agosto': 8,
+    'set': 9,
+    'setembro': 9,
+    'out': 10,
+    'outubro': 10,
+    'nov': 11,
+    'novembro': 11,
+    'dez': 12,
+    'dezembro': 12,
+  };
+
+  /// Matches Brazilian currency amounts like "-R$ 42,90", "R$ -35,50",
+  /// "+ 5.200,00", "1.250,50-", "(150,00)", "120,00 D", "450,00 C", "45,90".
+  static final RegExp _pdfMoneyRegex = RegExp(
+    r'(?<![\dA-Za-z])(?:([+\-])\s*)?(?:R\$\s*)?(?:([+\-])\s*)?(\(?)\s*(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})(\)?)(?:\s*([+\-DC])(?=$|\s|[^A-Za-z%]))?',
+  );
+
+  /// Returns true when [filename] ends with `.pdf` or [bytes] starts with `%PDF-`.
+  static bool isPdfFile(String filename, Uint8List bytes) {
+    if (filename.toLowerCase().trim().endsWith('.pdf')) return true;
+    return bytes.length >= 5 &&
+        bytes[0] == 0x25 && // %
+        bytes[1] == 0x50 && // P
+        bytes[2] == 0x44 && // D
+        bytes[3] == 0x46 && // F
+        bytes[4] == 0x2D; // -
+  }
 
   /// Decodes UTF-8 (removing BOM) with automatic fallback to Latin-1 (ISO-8859-1)
   /// used frequently by Bradesco and Inter exports.
@@ -66,6 +133,46 @@ class BankStatementParser {
     return text;
   }
 
+  /// Parses raw file bytes supporting `.PDF`, `.OFX`, and `.CSV` bank statements.
+  static BankParseResult parseBytes({
+    required String filename,
+    required Uint8List bytes,
+    required List<LotusCategory> categories,
+    required List<LotusTransaction> existingTransactions,
+    String? pdfPassword,
+  }) {
+    if (isPdfFile(filename, bytes)) {
+      final extracted = _extractPdfDocument(bytes, password: pdfPassword);
+      if (extracted.fullText.trim().isEmpty) {
+        return BankParseResult(
+          sourceLabel: _detectBankSource(filename, _StatementFormat.pdf),
+          detectedAccountId: _detectAccountId(filename, ''),
+          items: const <ParsedBankTransaction>[],
+          isPdfWithoutText: true,
+        );
+      }
+
+      final rawRows = _parsePdfRows(extracted.rows, extracted.fullText);
+      return _buildResult(
+        filename: filename,
+        probeText: extracted.fullText,
+        format: _StatementFormat.pdf,
+        rawRows: rawRows,
+        categories: categories,
+        existingTransactions: existingTransactions,
+      );
+    }
+
+    final text = decodeBytes(bytes);
+    return parse(
+      filename: filename,
+      content: text,
+      categories: categories,
+      existingTransactions: existingTransactions,
+    );
+  }
+
+  /// Parses text content from `.OFX`, `.CSV`, or pre-extracted `.PDF` text.
   static BankParseResult parse({
     required String filename,
     required String content,
@@ -74,13 +181,51 @@ class BankStatementParser {
   }) {
     final lowerName = filename.toLowerCase();
     final trimmed = content.trim();
+
+    if (lowerName.endsWith('.pdf')) {
+      final rows = const LineSplitter()
+          .convert(trimmed)
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty)
+          .map((line) => _PdfRow(text: line, cells: const <_PdfCell>[]))
+          .toList();
+      final rawRows = _parsePdfRows(rows, trimmed);
+      return _buildResult(
+        filename: filename,
+        probeText: trimmed,
+        format: _StatementFormat.pdf,
+        rawRows: rawRows,
+        categories: categories,
+        existingTransactions: existingTransactions,
+      );
+    }
+
     final isOfx = lowerName.endsWith('.ofx') ||
         trimmed.contains('<OFX>') ||
         trimmed.contains('<STMTTRN>');
 
     final rawRows = isOfx ? _parseOfx(trimmed) : _parseCsv(trimmed);
-    final sourceLabel = _detectBankSource(trimmed, isOfx);
-    final detectedAccountId = _detectAccountId(filename, trimmed);
+    return _buildResult(
+      filename: filename,
+      probeText: trimmed,
+      format: isOfx ? _StatementFormat.ofx : _StatementFormat.csv,
+      rawRows: rawRows,
+      categories: categories,
+      existingTransactions: existingTransactions,
+    );
+  }
+
+  static BankParseResult _buildResult({
+    required String filename,
+    required String probeText,
+    required _StatementFormat format,
+    required List<_RawRow> rawRows,
+    required List<LotusCategory> categories,
+    required List<LotusTransaction> existingTransactions,
+  }) {
+    final probe = '$filename\n$probeText';
+    final sourceLabel = _detectBankSource(probe, format);
+    final detectedAccountId = _detectAccountId(filename, probeText);
 
     final items = <ParsedBankTransaction>[];
     for (final raw in rawRows) {
@@ -115,7 +260,7 @@ class BankStatementParser {
 
   static String _detectAccountId(String filename, String content) {
     final probe = '${filename.toLowerCase()} ${content.toLowerCase()}';
-    if (probe.contains('bradesco') || probe.contains('237')) {
+    if (probe.contains('bradesco') || probe.contains('banco 237')) {
       return 'acc_bradesco';
     }
     if (probe.contains('mercado pago') ||
@@ -123,24 +268,1220 @@ class BankStatementParser {
         probe.contains('release_date')) {
       return 'acc_mp';
     }
+    if (probe.contains('inter') || probe.contains('077')) {
+      return 'acc_inter';
+    }
+    if (probe.contains('237')) {
+      return 'acc_bradesco';
+    }
     return 'acc_inter';
   }
 
-  static String _detectBankSource(String content, bool isOfx) {
-    final lower = content.toLowerCase();
-    if (lower.contains('inter') || lower.contains('077')) {
-      return isOfx ? 'Banco Inter (OFX)' : 'Banco Inter (CSV)';
+  static String _detectBankSource(String content, _StatementFormat format) {
+    final lower = _normalizeHeader(content);
+    final fmt = switch (format) {
+      _StatementFormat.pdf => 'PDF',
+      _StatementFormat.ofx => 'OFX',
+      _StatementFormat.csv => 'CSV',
+    };
+
+    if (lower.contains('banco inter') ||
+        lower.contains('inter s.a') ||
+        lower.contains('inter_')) {
+      return 'Banco Inter ($fmt)';
     }
-    if (lower.contains('bradesco') || lower.contains('237')) {
-      return isOfx ? 'Bradesco (OFX)' : 'Bradesco (CSV)';
+    if (lower.contains('bradesco')) {
+      return 'Bradesco ($fmt)';
     }
     if (lower.contains('mercado pago') ||
         lower.contains('mercadopago') ||
         lower.contains('release_date')) {
-      return 'Mercado Pago (CSV)';
+      return 'Mercado Pago ($fmt)';
     }
-    return isOfx ? 'Extrato OFX' : 'Extrato CSV';
+    if (lower.contains('nubank') || lower.contains('nu pagamentos')) {
+      return 'Nubank ($fmt)';
+    }
+    if (lower.contains('itau')) {
+      return 'Itaú ($fmt)';
+    }
+    if (lower.contains('santander')) {
+      return 'Santander ($fmt)';
+    }
+    if (lower.contains('banco do brasil')) {
+      return 'Banco do Brasil ($fmt)';
+    }
+    if (lower.contains('caixa economica') || lower.contains('cef ')) {
+      return 'Caixa Econômica ($fmt)';
+    }
+    if (lower.contains('c6 bank') || lower.contains('banco c6')) {
+      return 'C6 Bank ($fmt)';
+    }
+    if (lower.contains('picpay')) {
+      return 'PicPay ($fmt)';
+    }
+    if (lower.contains('inter') || lower.contains('077')) {
+      return 'Banco Inter ($fmt)';
+    }
+    if (lower.contains('237')) {
+      return 'Bradesco ($fmt)';
+    }
+    return 'Extrato $fmt';
   }
+
+  // -------------------------
+  // PDF Extraction & Parsing
+  // -------------------------
+
+  static _ExtractedPdf _extractPdfDocument(
+    Uint8List bytes, {
+    String? password,
+  }) {
+    PdfDocument? document;
+    try {
+      document = PdfDocument(
+        inputBytes: bytes,
+        password: (password != null && password.isNotEmpty) ? password : null,
+      );
+    } catch (e) {
+      final msg = e.toString().toLowerCase();
+      if (msg.contains('password') ||
+          msg.contains('encrypt') ||
+          msg.contains('decrypt') ||
+          msg.contains('protected')) {
+        throw PdfPasswordRequiredException(
+          wrongPassword: password != null && password.isNotEmpty,
+        );
+      }
+      rethrow;
+    }
+
+    try {
+      final extractor = PdfTextExtractor(document);
+      final allRows = <_PdfRow>[];
+      final fullTextBuffer = StringBuffer();
+
+      for (var pageIdx = 0; pageIdx < document.pages.count; pageIdx++) {
+        final textLines = extractor.extractTextLines(
+          startPageIndex: pageIdx,
+          endPageIndex: pageIdx,
+        );
+        final pageRows = _reconstructPageRows(textLines);
+        for (final row in pageRows) {
+          allRows.add(row);
+          fullTextBuffer.writeln(row.text);
+        }
+      }
+
+      if (allRows.isEmpty) {
+        final fallbackText = extractor.extractText(layoutText: true).trim();
+        if (fallbackText.isNotEmpty) {
+          for (final line in const LineSplitter().convert(fallbackText)) {
+            final cleaned = line.trim();
+            if (cleaned.isEmpty) continue;
+            allRows.add(_PdfRow(text: cleaned, cells: const <_PdfCell>[]));
+          }
+          return _ExtractedPdf(rows: allRows, fullText: fallbackText);
+        }
+      }
+
+      return _ExtractedPdf(
+        rows: allRows,
+        fullText: fullTextBuffer.toString(),
+      );
+    } finally {
+      document.dispose();
+    }
+  }
+
+  /// Groups PDF words by visual Y coordinate (reconstructing true table rows
+  /// even when columns are stored out of order in the PDF stream) and splits
+  /// each row into horizontal cells by X gap.
+  static List<_PdfRow> _reconstructPageRows(List<TextLine> lines) {
+    final tokens = <_PdfToken>[];
+    for (final line in lines) {
+      if (line.wordCollection.isNotEmpty) {
+        for (final word in line.wordCollection) {
+          final text = word.text.trim();
+          if (text.isEmpty) continue;
+          tokens.add(_PdfToken(text: text, bounds: word.bounds));
+        }
+      } else {
+        final text = line.text.trim();
+        if (text.isEmpty) continue;
+        tokens.add(_PdfToken(text: text, bounds: line.bounds));
+      }
+    }
+
+    if (tokens.isEmpty) return const <_PdfRow>[];
+
+    tokens.sort((a, b) {
+      final dy = a.centerY.compareTo(b.centerY);
+      if (dy != 0) return dy;
+      return a.bounds.left.compareTo(b.bounds.left);
+    });
+
+    final buckets = <_RowBucket>[];
+    for (final token in tokens) {
+      _RowBucket? bestBucket;
+      var bestDistance = double.infinity;
+
+      for (final bucket in buckets) {
+        final minHeight = math.min(token.height, bucket.avgHeight);
+        final tolerance = math.max(3.8, minHeight * 0.55);
+        final dist = (token.centerY - bucket.avgCenterY).abs();
+        if (dist <= tolerance && dist < bestDistance) {
+          bestDistance = dist;
+          bestBucket = bucket;
+        }
+      }
+
+      if (bestBucket != null) {
+        bestBucket.add(token);
+      } else {
+        buckets.add(_RowBucket(token));
+      }
+    }
+
+    buckets.sort((a, b) => a.avgCenterY.compareTo(b.avgCenterY));
+
+    final rows = <_PdfRow>[];
+    for (final bucket in buckets) {
+      bucket.tokens.sort((a, b) => a.bounds.left.compareTo(b.bounds.left));
+      final cells = <_PdfCell>[];
+
+      var currentText = StringBuffer(bucket.tokens.first.text);
+      var currentLeft = bucket.tokens.first.bounds.left;
+      var currentRight = bucket.tokens.first.bounds.right;
+      var currentHeight = bucket.tokens.first.height;
+
+      for (var i = 1; i < bucket.tokens.length; i++) {
+        final token = bucket.tokens[i];
+        final gap = token.bounds.left - currentRight;
+        final cellGapThreshold = math.max(11.0, currentHeight * 1.25);
+
+        if (gap > cellGapThreshold) {
+          cells.add(
+            _PdfCell(
+              text: currentText.toString().trim(),
+              left: currentLeft,
+              right: currentRight,
+            ),
+          );
+          currentText = StringBuffer(token.text);
+          currentLeft = token.bounds.left;
+          currentRight = token.bounds.right;
+          currentHeight = token.height;
+        } else {
+          // Join adjacent words inside the same visual column
+          final needsSpace = gap > 1.2 ||
+              (!currentText.toString().endsWith('-') &&
+                  !token.text.startsWith(','));
+          if (needsSpace) currentText.write(' ');
+          currentText.write(token.text);
+          currentRight = math.max(currentRight, token.bounds.right);
+          currentHeight = math.max(currentHeight, token.height);
+        }
+      }
+
+      cells.add(
+        _PdfCell(
+          text: currentText.toString().trim(),
+          left: currentLeft,
+          right: currentRight,
+        ),
+      );
+
+      final rowText = cells.map((c) => c.text).join('  ').trim();
+      if (rowText.isNotEmpty) {
+        rows.add(_PdfRow(text: rowText, cells: cells));
+      }
+    }
+
+    return rows;
+  }
+
+  static List<_RawRow> _parsePdfRows(List<_PdfRow> rows, String fullText) {
+    if (rows.isEmpty) return <_RawRow>[];
+
+    final periodInfo = _detectStatementPeriod(fullText);
+    final normalizedFull = _normalizeHeader(fullText);
+    final isCreditCardBill = _isCreditCardStatement(normalizedFull);
+    final documentHasBalance = _documentMentionsBalance(normalizedFull);
+
+    final results = <_RawRow>[];
+    var columnLayout = const _PdfColumnLayout();
+    DateTime? currentDate;
+    int? sectionSign; // +1 for "Total de entradas", -1 for "Total de saídas"
+    String? pendingDescription;
+    var appendedContinuationsToLast = 0;
+
+    for (final row in rows) {
+      final line = row.text.trim();
+      if (line.isEmpty) continue;
+
+      final normLine = _normalizeHeader(line);
+
+      // 1. Detect table header rows to calibrate Crédito / Débito / Saldo columns
+      final detectedHeader = _detectPdfHeaderLayout(row);
+      if (detectedHeader != null) {
+        columnLayout = detectedHeader;
+        pendingDescription = null;
+        continue;
+      }
+
+      // 2. Skip boilerplate/footer/legal lines immediately
+      if (_isPdfNoiseLine(normLine, hasMoney: _pdfMoneyRegex.hasMatch(line))) {
+        continue;
+      }
+
+      // 3. Extract leading date (if present) and strip it from the remainder
+      final dateMatch = _extractLeadingPdfDate(line, periodInfo);
+      if (dateMatch != null) {
+        currentDate = dateMatch.date;
+        pendingDescription = null;
+        appendedContinuationsToLast = 0;
+        sectionSign = null;
+      }
+
+      final remainderAfterDate = dateMatch != null
+          ? line.substring(dateMatch.endIndex).trim()
+          : line;
+      final normRemainder = _normalizeHeader(remainderAfterDate);
+
+      // 4. Detect Nubank/Inter section headers like "Total de entradas" / "Total de saídas"
+      if (_isIncomeSectionHeader(normRemainder)) {
+        sectionSign = 1;
+        pendingDescription = null;
+        continue;
+      }
+      if (_isExpenseSectionHeader(normRemainder)) {
+        sectionSign = -1;
+        pendingDescription = null;
+        continue;
+      }
+
+      // 5. Skip balance / summary lines (e.g. "Saldo Anterior", "Saldo do dia: R$ ...", "Total")
+      if (_isPdfSummaryLine(normRemainder) || _isPdfSummaryLine(normLine)) {
+        pendingDescription = null;
+        continue;
+      }
+
+      // 6. Extract monetary amounts on this row (using spatial cells when available)
+      final moneyCandidates = _extractPdfMoneyCandidates(
+        row: row,
+        textForFallback: remainderAfterDate,
+        layout: columnLayout,
+      );
+
+      // No monetary amount on this row -> date header, pending description, or continuation
+      if (moneyCandidates.isEmpty) {
+        if (dateMatch != null) {
+          final cleanedPending = _cleanPdfDescription(remainderAfterDate);
+          if (cleanedPending.isNotEmpty &&
+              !_isPdfSummaryLine(_normalizeHeader(cleanedPending))) {
+            pendingDescription = cleanedPending;
+          }
+        } else if (currentDate != null) {
+          final cleanedExtra = _cleanPdfDescription(line);
+          if (cleanedExtra.isNotEmpty &&
+              !_isPdfNoiseLine(_normalizeHeader(cleanedExtra), hasMoney: false) &&
+              !_isPdfSummaryLine(_normalizeHeader(cleanedExtra))) {
+            if (pendingDescription != null) {
+              pendingDescription = '$pendingDescription $cleanedExtra';
+            } else if (results.isNotEmpty &&
+                appendedContinuationsToLast < 1 &&
+                _looksLikeContinuationLine(cleanedExtra, results.last)) {
+              final prev = results.removeLast();
+              final mergedDesc = _cleanDescription(
+                '${prev.description} - $cleanedExtra',
+              );
+              results.add(
+                _RawRow(
+                  date: prev.date,
+                  type: prev.type,
+                  amount: prev.amount,
+                  description: mergedDesc,
+                  paymentMethod: _detectPaymentMethod(
+                    mergedDesc,
+                    isCreditCardBill ? 'CREDIT_BILL' : '',
+                  ),
+                ),
+              );
+              appendedContinuationsToLast++;
+            } else if (cleanedExtra.length >= 4 && cleanedExtra.length <= 75) {
+              pendingDescription = cleanedExtra;
+            }
+          }
+        }
+        continue;
+      }
+
+      // 7. Determine transaction date (leading date, carried-forward date, or inline full date)
+      var txDate = currentDate;
+      var workingText = remainderAfterDate;
+      if (txDate == null) {
+        final inlineDate = _extractInlineFullDate(line);
+        if (inlineDate == null) {
+          // Monetary figure in header/preamble before any transaction date -> skip
+          continue;
+        }
+        txDate = inlineDate.date;
+        currentDate = txDate;
+        workingText =
+            '${line.substring(0, inlineDate.startIndex)} ${line.substring(inlineDate.endIndex)}'
+                .trim();
+      }
+
+      // 8. Pick the transaction amount (filtering out the running Saldo column)
+      final picked = _selectTransactionAmount(
+        candidates: moneyCandidates,
+        hasBalanceColumn:
+            columnLayout.balanceCol != null || documentHasBalance,
+      );
+      if (picked == null || picked.absAmount <= 0) continue;
+
+      // 9. Build clean description
+      var description = _buildPdfDescription(
+        workingText: workingText,
+        candidates: moneyCandidates,
+        pendingDescription: pendingDescription,
+      );
+      pendingDescription = null;
+      appendedContinuationsToLast = 0;
+
+      if (description.isEmpty) {
+        description = 'Lançamento bancário';
+      }
+
+      final normDesc = _normalizeHeader(description);
+      if (_isPdfSummaryLine(normDesc)) {
+        continue;
+      }
+
+      // 10. Resolve income ("receita") vs expense ("despesa")
+      final isIncome = _resolvePdfIsIncome(
+        candidate: picked,
+        description: description,
+        sectionSign: sectionSign,
+        isCreditCardBill: isCreditCardBill,
+      );
+
+      final paymentMethod = isCreditCardBill
+          ? 'Crédito'
+          : _detectPaymentMethod(description, '');
+
+      results.add(
+        _RawRow(
+          date: txDate,
+          type: isIncome ? 'receita' : 'despesa',
+          amount: picked.absAmount,
+          description: description,
+          paymentMethod: paymentMethod,
+        ),
+      );
+    }
+
+    return results;
+  }
+
+  static _StatementPeriod _detectStatementPeriod(String fullText) {
+    final nowYear = DateTime.now().year;
+
+    // Look for explicit date range like "15/12/2025 a 15/01/2026" or "01-11-2026 até 30-11-2026"
+    final rangeNumeric = RegExp(
+      r'(\d{2})[/\-\.](\d{2})[/\-\.](\d{4})\s*(?:a|ate|até|e|-)\s*(\d{2})[/\-\.](\d{2})[/\-\.](\d{4})',
+      caseSensitive: false,
+    ).firstMatch(fullText);
+    if (rangeNumeric != null) {
+      final startMonth = int.tryParse(rangeNumeric.group(2)!);
+      final startYear = int.tryParse(rangeNumeric.group(3)!);
+      final endMonth = int.tryParse(rangeNumeric.group(5)!);
+      final endYear = int.tryParse(rangeNumeric.group(6)!);
+      if (startMonth != null &&
+          startYear != null &&
+          endMonth != null &&
+          endYear != null) {
+        return _StatementPeriod(
+          defaultYear: endYear,
+          startMonth: startMonth,
+          startYear: startYear,
+          endMonth: endMonth,
+          endYear: endYear,
+        );
+      }
+    }
+
+    // Look for "01 NOV 2026 a 30 NOV 2026"
+    final rangeShortMonth = RegExp(
+      r'(\d{1,2})\s+([A-Za-zçÇ]{3,9})\.?\s+(\d{4})\s*(?:a|ate|até|e|-)\s*(\d{1,2})\s+([A-Za-zçÇ]{3,9})\.?\s+(\d{4})',
+      caseSensitive: false,
+    ).firstMatch(fullText);
+    if (rangeShortMonth != null) {
+      final sm = _parsePtMonth(rangeShortMonth.group(2)!);
+      final sy = int.tryParse(rangeShortMonth.group(3)!);
+      final em = _parsePtMonth(rangeShortMonth.group(5)!);
+      final ey = int.tryParse(rangeShortMonth.group(6)!);
+      if (sm != null && sy != null && em != null && ey != null) {
+        return _StatementPeriod(
+          defaultYear: ey,
+          startMonth: sm,
+          startYear: sy,
+          endMonth: em,
+          endYear: ey,
+        );
+      }
+    }
+
+    // Fallback: pick most frequent plausible year (2015..2040)
+    final yearCounts = <int, int>{};
+    for (final match in RegExp(r'\b(20[1-3]\d)\b').allMatches(fullText)) {
+      final y = int.tryParse(match.group(1)!);
+      if (y != null) {
+        yearCounts[y] = (yearCounts[y] ?? 0) + 1;
+      }
+    }
+    if (yearCounts.isNotEmpty) {
+      final best = yearCounts.entries.reduce(
+        (a, b) => a.value >= b.value ? a : b,
+      );
+      return _StatementPeriod(defaultYear: best.key);
+    }
+
+    return _StatementPeriod(defaultYear: nowYear);
+  }
+
+  static bool _isCreditCardStatement(String normFullText) {
+    final hasBillSignals = normFullText.contains('fatura') &&
+        (normFullText.contains('vencimento') ||
+            normFullText.contains('pagamento minimo') ||
+            normFullText.contains('total da fatura') ||
+            normFullText.contains('cartao de credito') ||
+            normFullText.contains('limite total'));
+    final hasCheckingSignals = normFullText.contains('extrato conta corrente') ||
+        normFullText.contains('extrato de conta') ||
+        normFullText.contains('saldo anterior') ||
+        normFullText.contains('saldo do dia') ||
+        normFullText.contains('total de entradas');
+    return hasBillSignals && !hasCheckingSignals;
+  }
+
+  static bool _documentMentionsBalance(String normFullText) {
+    return normFullText.contains('saldo (r\$)') ||
+        normFullText.contains('saldo r\$') ||
+        normFullText.contains('saldo por transacao') ||
+        normFullText.contains('saldo apos') ||
+        normFullText.contains('saldo do dia') ||
+        normFullText.contains('saldo anterior') ||
+        RegExp(r'\bvalor\b.*\bsaldo\b').hasMatch(normFullText) ||
+        RegExp(r'\bdebito\b.*\bsaldo\b').hasMatch(normFullText);
+  }
+
+  static _PdfColumnLayout? _detectPdfHeaderLayout(_PdfRow row) {
+    if (row.cells.isEmpty) {
+      // Plain-text fallback: detect header line so it gets skipped
+      final norm = _normalizeHeader(row.text);
+      final hits = <bool>[
+        norm.contains('data'),
+        norm.contains('lancamento') ||
+            norm.contains('descricao') ||
+            norm.contains('historico'),
+        norm.contains('valor') ||
+            norm.contains('credito') ||
+            norm.contains('debito'),
+        norm.contains('saldo'),
+      ].where((b) => b).length;
+      if (hits >= 3 && !_pdfMoneyRegex.hasMatch(row.text)) {
+        return const _PdfColumnLayout();
+      }
+      return null;
+    }
+
+    _ColumnBand? creditCol;
+    _ColumnBand? debitCol;
+    _ColumnBand? amountCol;
+    _ColumnBand? balanceCol;
+    var hasDate = false;
+    var hasDesc = false;
+
+    for (final cell in row.cells) {
+      final norm = _normalizeHeader(cell.text);
+      if (norm.isEmpty) continue;
+      if (norm == 'data' ||
+          norm.startsWith('data ') ||
+          norm.contains('data lancamento')) {
+        hasDate = true;
+      } else if (norm.contains('lancamento') ||
+          norm.contains('descricao') ||
+          norm.contains('historico') ||
+          norm.contains('estabelecimento')) {
+        hasDesc = true;
+      } else if (norm == 'credito' ||
+          norm.startsWith('credito ') ||
+          norm.contains('credito (') ||
+          norm == 'entradas') {
+        creditCol = _ColumnBand(left: cell.left, right: cell.right);
+      } else if (norm == 'debito' ||
+          norm.startsWith('debito ') ||
+          norm.contains('debito (') ||
+          norm == 'saidas') {
+        debitCol = _ColumnBand(left: cell.left, right: cell.right);
+      } else if (norm == 'valor' ||
+          norm.startsWith('valor ') ||
+          norm.contains('valor (')) {
+        amountCol = _ColumnBand(left: cell.left, right: cell.right);
+      } else if (norm == 'saldo' ||
+          norm.startsWith('saldo ') ||
+          norm.contains('saldo (')) {
+        balanceCol = _ColumnBand(left: cell.left, right: cell.right);
+      }
+    }
+
+    final moneyColsCount = <Object?>[
+      creditCol,
+      debitCol,
+      amountCol,
+      balanceCol,
+    ].where((c) => c != null).length;
+
+    if ((hasDate || hasDesc) && moneyColsCount >= 1) {
+      return _PdfColumnLayout(
+        creditCol: creditCol,
+        debitCol: debitCol,
+        amountCol: amountCol,
+        balanceCol: balanceCol,
+      );
+    }
+    return null;
+  }
+
+  static List<_PdfMoneyCandidate> _extractPdfMoneyCandidates({
+    required _PdfRow row,
+    required String textForFallback,
+    required _PdfColumnLayout layout,
+  }) {
+    final candidates = <_PdfMoneyCandidate>[];
+
+    if (row.cells.isNotEmpty) {
+      for (final cell in row.cells) {
+        final matches = _findMoneyMatchesInText(cell.text);
+        for (final match in matches) {
+          final role = layout.classifyCell(cell);
+          candidates.add(
+            _PdfMoneyCandidate(
+              raw: match.raw,
+              absAmount: match.absAmount,
+              explicitSign: match.explicitSign,
+              columnRole: role,
+            ),
+          );
+        }
+      }
+      if (candidates.isNotEmpty) {
+        return candidates;
+      }
+    }
+
+    // Fallback: parse money directly from text
+    for (final match in _findMoneyMatchesInText(textForFallback)) {
+      candidates.add(
+        _PdfMoneyCandidate(
+          raw: match.raw,
+          absAmount: match.absAmount,
+          explicitSign: match.explicitSign,
+          columnRole: _PdfColumnRole.unknown,
+        ),
+      );
+    }
+    return candidates;
+  }
+
+  static List<_MoneyTokenMatch> _findMoneyMatchesInText(String text) {
+    final matches = <_MoneyTokenMatch>[];
+    for (final m in _pdfMoneyRegex.allMatches(text)) {
+      // Ignore percentages like "100,00%" or "1,25 %"
+      final after = text.substring(m.end).trimLeft();
+      if (after.startsWith('%')) continue;
+
+      final numberPart = m.group(4);
+      if (numberPart == null) continue;
+      final value = LotusFormatters.parseAmount(numberPart);
+      if (value <= 0) continue;
+
+      final prefixSign1 = m.group(1);
+      final prefixSign2 = m.group(2);
+      final openParen = m.group(3) ?? '';
+      final closeParen = m.group(5) ?? '';
+      final suffix = m.group(6);
+
+      int? explicitSign;
+      if (prefixSign1 == '-' ||
+          prefixSign2 == '-' ||
+          suffix == '-' ||
+          suffix == 'D' ||
+          (openParen == '(' && closeParen == ')')) {
+        explicitSign = -1;
+      } else if (prefixSign1 == '+' ||
+          prefixSign2 == '+' ||
+          suffix == '+' ||
+          suffix == 'C') {
+        explicitSign = 1;
+      }
+
+      matches.add(
+        _MoneyTokenMatch(
+          raw: m.group(0)!,
+          absAmount: value,
+          explicitSign: explicitSign,
+        ),
+      );
+    }
+    return matches;
+  }
+
+  static _PdfMoneyCandidate? _selectTransactionAmount({
+    required List<_PdfMoneyCandidate> candidates,
+    required bool hasBalanceColumn,
+  }) {
+    if (candidates.isEmpty) return null;
+    if (candidates.length == 1) {
+      // If the only numeric figure on the row sits strictly in the Saldo column, skip it
+      if (candidates.first.columnRole == _PdfColumnRole.balance) return null;
+      return candidates.first;
+    }
+
+    // 1. Prefer explicitly classified credit/debit/amount cells over balance cells
+    final nonBalance = candidates
+        .where((c) => c.columnRole != _PdfColumnRole.balance)
+        .toList();
+    if (nonBalance.length == 1) {
+      return nonBalance.first;
+    }
+
+    final pool = nonBalance.isNotEmpty ? nonBalance : candidates;
+    if (pool.length == 1) return pool.first;
+
+    // 2. If there are 2+ amounts and the statement has a running Saldo column,
+    // the rightmost amount is Saldo and the second-to-last is the transaction value.
+    if (hasBalanceColumn) {
+      return pool[pool.length - 2];
+    }
+
+    // 3. If the second-to-last carries an explicit +/-/D/C sign and the last doesn't,
+    // the last is almost certainly a running balance.
+    final secondLast = pool[pool.length - 2];
+    final last = pool.last;
+    if (secondLast.explicitSign != null && last.explicitSign == null) {
+      return secondLast;
+    }
+
+    // 4. Default (e.g. fatura or line where description contained a price): pick last
+    return last;
+  }
+
+  static bool _resolvePdfIsIncome({
+    required _PdfMoneyCandidate candidate,
+    required String description,
+    required int? sectionSign,
+    required bool isCreditCardBill,
+  }) {
+    // 1. Explicit sign (-, +, D, C, parentheses)
+    if (candidate.explicitSign != null) {
+      // On credit card bills, "-R$ 50,00" is a credit/refund, while "+R$ 50,00" is rare
+      if (isCreditCardBill && candidate.explicitSign! < 0) {
+        final norm = _normalizeHeader(description);
+        if (norm.contains('estorno') ||
+            norm.contains('credito') ||
+            norm.contains('cashback') ||
+            norm.contains('reembolso') ||
+            norm.contains('desconto')) {
+          return true;
+        }
+      }
+      return candidate.explicitSign! > 0;
+    }
+
+    // 2. Column position from table header (Bradesco Crédito / Débito columns)
+    if (candidate.columnRole == _PdfColumnRole.credit) return true;
+    if (candidate.columnRole == _PdfColumnRole.debit) return false;
+
+    // 3. Active section ("Total de entradas" vs "Total de saídas")
+    if (sectionSign != null) return sectionSign > 0;
+
+    // 4. Credit card invoice unsigned rows are expenses unless explicitly a refund/credit
+    final norm = _normalizeHeader(description);
+    if (isCreditCardBill) {
+      return _matchesAny(norm, const <String>[
+        'estorno',
+        'reembolso',
+        'cashback',
+        'credito na fatura',
+      ]);
+    }
+
+    // 5. Portuguese banking description heuristics
+    if (_matchesAny(norm, const <String>[
+      'pix recebido',
+      'transferencia recebida',
+      'ted recebida',
+      'doc recebido',
+      'recebido',
+      'recebida',
+      'deposito',
+      'credito em conta',
+      'cred pix',
+      'cred ted',
+      'estorno',
+      'reembolso',
+      'cashback',
+      'salario',
+      'rendimento',
+      'dividendos',
+      'proventos',
+      'resgate',
+      'pagamento recebido',
+      'venda',
+    ])) {
+      return true;
+    }
+
+    if (_matchesAny(norm, const <String>[
+      'pix enviado',
+      'transferencia enviada',
+      'ted enviada',
+      'enviado',
+      'enviada',
+      'compra',
+      'pagamento',
+      'pagto',
+      'debito',
+      'deb pix',
+      'deb aut',
+      'boleto',
+      'fatura',
+      'saque',
+      'tarifa',
+      'taxa',
+      'iof',
+      'anuidade',
+      'juros',
+      'aplicacao',
+      'recarga',
+      'parcela',
+    ])) {
+      return false;
+    }
+
+    return false;
+  }
+
+  static _PdfDateMatch? _extractLeadingPdfDate(
+    String line,
+    _StatementPeriod period,
+  ) {
+    var offset = 0;
+    final leadingWs = RegExp(r'^\s*').firstMatch(line);
+    if (leadingWs != null) offset = leadingWs.end;
+
+    // Optional weekday prefix like "Sábado, " or "Seg - "
+    final weekdayMatch = RegExp(
+      r'^(?:seg(?:unda)?|ter(?:ca|ça)?|qua(?:rta)?|qui(?:nta)?|sex(?:ta)?|sab(?:ado)?|sáb(?:ado)?|dom(?:ingo)?)(?:-feira)?[,\s\-]+',
+      caseSensitive: false,
+    ).firstMatch(line.substring(offset));
+    if (weekdayMatch != null) {
+      offset += weekdayMatch.end;
+    }
+
+    final sub = line.substring(offset);
+
+    // 1. dd/MM/yyyy or dd-MM-yyyy or dd.MM.yyyy
+    final fullBr = RegExp(r'^(\d{2})[/\-\.](\d{2})[/\-\.](\d{4})\b')
+        .firstMatch(sub);
+    if (fullBr != null) {
+      final d = int.tryParse(fullBr.group(1)!);
+      final m = int.tryParse(fullBr.group(2)!);
+      final y = int.tryParse(fullBr.group(3)!);
+      final dt = _safeDate(y, m, d);
+      if (dt != null) {
+        return _PdfDateMatch(date: dt, startIndex: offset, endIndex: offset + fullBr.end);
+      }
+    }
+
+    // 2. yyyy-MM-dd
+    final iso = RegExp(r'^(\d{4})[/\-](\d{2})[/\-](\d{2})\b').firstMatch(sub);
+    if (iso != null) {
+      final y = int.tryParse(iso.group(1)!);
+      final m = int.tryParse(iso.group(2)!);
+      final d = int.tryParse(iso.group(3)!);
+      final dt = _safeDate(y, m, d);
+      if (dt != null) {
+        return _PdfDateMatch(date: dt, startIndex: offset, endIndex: offset + iso.end);
+      }
+    }
+
+    // 3. dd/MM/yy
+    final shortYearBr =
+        RegExp(r'^(\d{2})[/\-\.](\d{2})[/\-\.](\d{2})\b').firstMatch(sub);
+    if (shortYearBr != null) {
+      final d = int.tryParse(shortYearBr.group(1)!);
+      final m = int.tryParse(shortYearBr.group(2)!);
+      final yy = int.tryParse(shortYearBr.group(3)!);
+      final dt = _safeDate(yy != null ? 2000 + yy : null, m, d);
+      if (dt != null) {
+        return _PdfDateMatch(
+          date: dt,
+          startIndex: offset,
+          endIndex: offset + shortYearBr.end,
+        );
+      }
+    }
+
+    // 4. Portuguese long date: "14 de Novembro de 2026" or "5 de nov. de 2026"
+    final ptLong = RegExp(
+      r'^(\d{1,2})\s+de\s+([A-Za-zçÇáéíóúâêôãõ]+)\.?\s+(?:de\s+)?(\d{4})\b',
+      caseSensitive: false,
+    ).firstMatch(sub);
+    if (ptLong != null) {
+      final d = int.tryParse(ptLong.group(1)!);
+      final m = _parsePtMonth(ptLong.group(2)!);
+      final y = int.tryParse(ptLong.group(3)!);
+      final dt = _safeDate(y, m, d);
+      if (dt != null) {
+        return _PdfDateMatch(
+          date: dt,
+          startIndex: offset,
+          endIndex: offset + ptLong.end,
+        );
+      }
+    }
+
+    // 4b. Portuguese long date without year: "14 de Novembro"
+    final ptLongNoYear = RegExp(
+      r'^(\d{1,2})\s+de\s+([A-Za-zçÇáéíóúâêôãõ]+)\.?\b',
+      caseSensitive: false,
+    ).firstMatch(sub);
+    if (ptLongNoYear != null) {
+      final d = int.tryParse(ptLongNoYear.group(1)!);
+      final m = _parsePtMonth(ptLongNoYear.group(2)!);
+      if (m != null) {
+        final y = period.resolveYearForMonth(m);
+        final dt = _safeDate(y, m, d);
+        if (dt != null) {
+          return _PdfDateMatch(
+            date: dt,
+            startIndex: offset,
+            endIndex: offset + ptLongNoYear.end,
+          );
+        }
+      }
+    }
+
+    // 5. Short month with year: "14 NOV 2026"
+    final ptShortYear = RegExp(
+      r'^(\d{1,2})\s+([A-Za-zçÇáéíóúâêôãõ]{3,9})\.?\s+(\d{4})\b',
+      caseSensitive: false,
+    ).firstMatch(sub);
+    if (ptShortYear != null) {
+      final d = int.tryParse(ptShortYear.group(1)!);
+      final m = _parsePtMonth(ptShortYear.group(2)!);
+      final y = int.tryParse(ptShortYear.group(3)!);
+      final dt = _safeDate(y, m, d);
+      if (dt != null) {
+        return _PdfDateMatch(
+          date: dt,
+          startIndex: offset,
+          endIndex: offset + ptShortYear.end,
+        );
+      }
+    }
+
+    // 6. Short month without year: "14 NOV"
+    final ptShortNoYear = RegExp(
+      r'^(\d{1,2})\s+([A-Za-zçÇáéíóúâêôãõ]{3,9})\b',
+      caseSensitive: false,
+    ).firstMatch(sub);
+    if (ptShortNoYear != null) {
+      final d = int.tryParse(ptShortNoYear.group(1)!);
+      final m = _parsePtMonth(ptShortNoYear.group(2)!);
+      if (m != null) {
+        final y = period.resolveYearForMonth(m);
+        final dt = _safeDate(y, m, d);
+        if (dt != null) {
+          return _PdfDateMatch(
+            date: dt,
+            startIndex: offset,
+            endIndex: offset + ptShortNoYear.end,
+          );
+        }
+      }
+    }
+
+    // 7. Numeric dd/MM without year: "14/11" (only at start of row)
+    final shortBr = RegExp(r'^(\d{2})[/\-](\d{2})\b').firstMatch(sub);
+    if (shortBr != null) {
+      final d = int.tryParse(shortBr.group(1)!);
+      final m = int.tryParse(shortBr.group(2)!);
+      if (m != null && m >= 1 && m <= 12) {
+        final y = period.resolveYearForMonth(m);
+        final dt = _safeDate(y, m, d);
+        if (dt != null) {
+          return _PdfDateMatch(
+            date: dt,
+            startIndex: offset,
+            endIndex: offset + shortBr.end,
+          );
+        }
+      }
+    }
+
+    return null;
+  }
+
+  static _PdfDateMatch? _extractInlineFullDate(String line) {
+    final match = RegExp(r'\b(\d{2})[/\-\.](\d{2})[/\-\.](\d{4})\b')
+        .firstMatch(line);
+    if (match == null) return null;
+    final d = int.tryParse(match.group(1)!);
+    final m = int.tryParse(match.group(2)!);
+    final y = int.tryParse(match.group(3)!);
+    final dt = _safeDate(y, m, d);
+    if (dt == null) return null;
+    return _PdfDateMatch(
+      date: dt,
+      startIndex: match.start,
+      endIndex: match.end,
+    );
+  }
+
+  static int? _parsePtMonth(String raw) {
+    final norm = _normalizeHeader(raw).replaceAll('.', '');
+    return _ptMonths[norm];
+  }
+
+  static DateTime? _safeDate(int? year, int? month, int? day) {
+    if (year == null || month == null || day == null) return null;
+    if (year < 2000 || year > 2100) return null;
+    if (month < 1 || month > 12) return null;
+    if (day < 1 || day > 31) return null;
+    final dt = DateTime(year, month, day, 12);
+    if (dt.month != month || dt.day != day) return null;
+    return dt;
+  }
+
+  static bool _isIncomeSectionHeader(String normText) {
+    return normText.startsWith('total de entradas') ||
+        normText == 'entradas' ||
+        normText.startsWith('entradas do dia');
+  }
+
+  static bool _isExpenseSectionHeader(String normText) {
+    return normText.startsWith('total de saidas') ||
+        normText == 'saidas' ||
+        normText.startsWith('saidas do dia');
+  }
+
+  static bool _isPdfSummaryLine(String normText) {
+    if (normText.isEmpty) return false;
+    const summaryPrefixes = <String>[
+      'saldo anterior',
+      'saldo inicial',
+      'saldo final',
+      'saldo atual',
+      'saldo total',
+      'saldo disponivel',
+      'saldo do dia',
+      'saldo bloqueado',
+      'saldo em conta',
+      'saldo consolidado',
+      'saldo liquido',
+      'saldo apos',
+      'saldo por transacao',
+      'saldo:',
+      'total de entradas',
+      'total de saidas',
+      'total entradas',
+      'total saidas',
+      'total creditos',
+      'total debitos',
+      'total geral',
+      'total da fatura',
+      'total a pagar',
+      'total de lancamentos',
+      'subtotal',
+      'resumo',
+      'rendimento liquido',
+      'limite total',
+      'limite disponivel',
+      'cheque especial',
+      'pagamento minimo',
+      'valor minimo',
+      'fatura anterior',
+      'encargos',
+      'movimentacoes',
+    ];
+    for (final prefix in summaryPrefixes) {
+      if (normText.startsWith(prefix)) return true;
+    }
+    return normText == 'total' ||
+        normText == 'saldo' ||
+        normText.startsWith('total ');
+  }
+
+  static bool _isPdfNoiseLine(String normLine, {required bool hasMoney}) {
+    if (normLine.isEmpty) return true;
+    const hardNoiseTokens = <String>[
+      'ouvidoria',
+      'central de atendimento',
+      'central de relacionamento',
+      'fale conosco',
+      'sac ',
+      '0800 ',
+      '0800-',
+      'periodo:',
+      'periodo de ',
+      'extrato gerado em',
+      'emitido em',
+      'emissao:',
+      'documento emitido',
+      'autenticacao',
+      'codigo de autenticacao',
+      'www.',
+      'http://',
+      'https://',
+      'atendimento ao cliente',
+      'deficiente auditivo',
+      'banco central',
+      'tem alguma duvida',
+      'caso queira',
+      'valores expressos em reais',
+      'todos os direitos reservados',
+      'instituicao de pagamento',
+    ];
+    for (final token in hardNoiseTokens) {
+      if (normLine.contains(token)) return true;
+    }
+    if (!hasMoney) {
+      const headerMetaTokens = <String>[
+        'cnpj:',
+        'cnpj ',
+        'cpf:',
+        'agencia:',
+        'conta corrente:',
+      ];
+      for (final token in headerMetaTokens) {
+        if (normLine.contains(token)) return true;
+      }
+    }
+    // Page counters like "Pagina 1 de 3", "1/3", "Folha 1"
+    if (RegExp(r'^(?:pagina|pag\.?|folha)\s*\d+').hasMatch(normLine)) {
+      return true;
+    }
+    if (RegExp(r'^\d+\s*/\s*\d+$').hasMatch(normLine)) {
+      return true;
+    }
+    return false;
+  }
+
+  static bool _looksLikeContinuationLine(String text, _RawRow previous) {
+    if (text.length < 3 || text.length > 90) return false;
+    if (previous.description.length > 95) return false;
+    final norm = _normalizeHeader(text);
+    // Explicit post-transaction detail prefixes (e.g. Bradesco "DES: Fulano")
+    const explicitPrefixes = <String>[
+      'des:',
+      'rem:',
+      'dest:',
+      'favorecido',
+      'pagador',
+      'beneficiario',
+      'chave',
+      'ref:',
+    ];
+    for (final prefix in explicitPrefixes) {
+      if (norm.startsWith(prefix)) return true;
+    }
+    // Never swallow lines that start a new transaction
+    const newTxPrefixes = <String>[
+      'pix ',
+      'compra ',
+      'pagamento ',
+      'pagto ',
+      'transferencia ',
+      'ted ',
+      'doc ',
+      'saque ',
+      'deposito ',
+      'boleto ',
+      'tarifa ',
+      'estorno ',
+      'rendimento ',
+      'resgate ',
+      'aplicacao ',
+      'debito ',
+      'credito ',
+    ];
+    for (final prefix in newTxPrefixes) {
+      if (norm.startsWith(prefix)) return false;
+    }
+    // Avoid merging section titles or short bank headers
+    if (norm.contains('extrato') ||
+        norm.contains('banco ') ||
+        norm.contains('bradesco') ||
+        norm.contains('mercado pago') ||
+        norm.contains('nubank')) {
+      return false;
+    }
+    // Only attach unlabeled continuation when the previous description is short/generic
+    final prevNorm = _normalizeHeader(previous.description);
+    return prevNorm.length <= 28 &&
+        (prevNorm.contains('pix') ||
+            prevNorm.contains('transferencia') ||
+            prevNorm.contains('ted') ||
+            prevNorm.contains('doc') ||
+            prevNorm.contains('pagamento'));
+  }
+
+  static String _buildPdfDescription({
+    required String workingText,
+    required List<_PdfMoneyCandidate> candidates,
+    required String? pendingDescription,
+  }) {
+    var desc = workingText;
+    for (final candidate in candidates) {
+      desc = desc.replaceFirst(candidate.raw, ' ');
+    }
+    desc = _cleanPdfDescription(desc);
+
+    if (pendingDescription != null && pendingDescription.isNotEmpty) {
+      if (desc.isEmpty) {
+        return pendingDescription;
+      }
+      if (!desc.toLowerCase().contains(pendingDescription.toLowerCase())) {
+        return _cleanDescription('$pendingDescription - $desc');
+      }
+    }
+    return desc;
+  }
+
+  static String _cleanPdfDescription(String raw) {
+    var cleaned = raw
+        // Remove standalone long document / operation ID numbers (6+ digits)
+        .replaceAll(RegExp(r'(?:^|\s)\d{6,}(?=\s|$)'), ' ')
+        // Remove stray R$ tokens left after amount removal
+        .replaceAll(RegExp(r'\bR\$'), ' ')
+        // Remove surrounding quotes used by Inter PDFs like Pix enviado: "Joao"
+        .replaceAll('"', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    // Trim leading/trailing stray separators
+    cleaned = cleaned.replaceAll(RegExp(r'^[\-\–\—:|•·]+\s*'), '');
+    cleaned = cleaned.replaceAll(RegExp(r'\s*[\-\–\—:|•·]+$'), '');
+    return cleaned.trim();
+  }
+
+  // -------------------------
+  // OFX & CSV Parsing
+  // -------------------------
 
   static List<_RawRow> _parseOfx(String content) {
     final results = <_RawRow>[];
@@ -434,6 +1775,7 @@ class BankStatementParser {
 
     var negative = false;
     if (cleaned.startsWith('-') ||
+        cleaned.endsWith('-') ||
         (cleaned.startsWith('(') && cleaned.endsWith(')'))) {
       negative = true;
       cleaned = cleaned
@@ -466,6 +1808,7 @@ class BankStatementParser {
 
   static String _detectPaymentMethod(String description, String trnType) {
     final lower = _normalizeHeader(description);
+    if (trnType == 'CREDIT_BILL') return 'Crédito';
     if (lower.contains('pix')) return 'Pix';
     if (lower.contains('credito') ||
         lower.contains('fatura') ||
@@ -675,6 +2018,203 @@ class BankStatementParser {
       if (_normalizeHeader(tx.description) == normDesc) return true;
     }
     return false;
+  }
+}
+
+enum _StatementFormat { pdf, ofx, csv }
+
+enum _PdfColumnRole { unknown, credit, debit, amount, balance }
+
+class _ExtractedPdf {
+  const _ExtractedPdf({
+    required this.rows,
+    required this.fullText,
+  });
+
+  final List<_PdfRow> rows;
+  final String fullText;
+}
+
+class _PdfToken {
+  const _PdfToken({
+    required this.text,
+    required this.bounds,
+  });
+
+  final String text;
+  final Rect bounds;
+
+  double get centerY => bounds.top + bounds.height / 2;
+  double get height => bounds.height > 0 ? bounds.height : 10.0;
+}
+
+class _RowBucket {
+  _RowBucket(_PdfToken first)
+      : tokens = <_PdfToken>[first],
+        _sumCenterY = first.centerY,
+        _sumHeight = first.height;
+
+  final List<_PdfToken> tokens;
+  double _sumCenterY;
+  double _sumHeight;
+
+  double get avgCenterY => _sumCenterY / tokens.length;
+  double get avgHeight => _sumHeight / tokens.length;
+
+  void add(_PdfToken token) {
+    tokens.add(token);
+    _sumCenterY += token.centerY;
+    _sumHeight += token.height;
+  }
+}
+
+class _PdfCell {
+  const _PdfCell({
+    required this.text,
+    required this.left,
+    required this.right,
+  });
+
+  final String text;
+  final double left;
+  final double right;
+
+  double get centerX => (left + right) / 2;
+}
+
+class _PdfRow {
+  const _PdfRow({
+    required this.text,
+    required this.cells,
+  });
+
+  final String text;
+  final List<_PdfCell> cells;
+}
+
+class _ColumnBand {
+  const _ColumnBand({
+    required this.left,
+    required this.right,
+  });
+
+  final double left;
+  final double right;
+
+  double get centerX => (left + right) / 2;
+
+  double distanceTo(_PdfCell cell) {
+    final leftDist = (cell.left - left).abs();
+    final centerDist = (cell.centerX - centerX).abs();
+    final rightDist = (cell.right - right).abs();
+    return math.min(leftDist, math.min(centerDist, rightDist));
+  }
+}
+
+class _PdfColumnLayout {
+  const _PdfColumnLayout({
+    this.creditCol,
+    this.debitCol,
+    this.amountCol,
+    this.balanceCol,
+  });
+
+  final _ColumnBand? creditCol;
+  final _ColumnBand? debitCol;
+  final _ColumnBand? amountCol;
+  final _ColumnBand? balanceCol;
+
+  _PdfColumnRole classifyCell(_PdfCell cell) {
+    final entries = <(_PdfColumnRole, _ColumnBand)>[
+      if (creditCol != null) (_PdfColumnRole.credit, creditCol!),
+      if (debitCol != null) (_PdfColumnRole.debit, debitCol!),
+      if (amountCol != null) (_PdfColumnRole.amount, amountCol!),
+      if (balanceCol != null) (_PdfColumnRole.balance, balanceCol!),
+    ];
+    if (entries.isEmpty) return _PdfColumnRole.unknown;
+
+    var bestRole = _PdfColumnRole.unknown;
+    var bestDistance = double.infinity;
+
+    for (final (role, band) in entries) {
+      final dist = band.distanceTo(cell);
+      if (dist < bestDistance) {
+        bestDistance = dist;
+        bestRole = role;
+      }
+    }
+
+    // Only accept column match if within reasonable horizontal proximity (~65pt)
+    if (bestDistance <= 65.0) {
+      return bestRole;
+    }
+    return _PdfColumnRole.unknown;
+  }
+}
+
+class _MoneyTokenMatch {
+  const _MoneyTokenMatch({
+    required this.raw,
+    required this.absAmount,
+    required this.explicitSign,
+  });
+
+  final String raw;
+  final double absAmount;
+  final int? explicitSign;
+}
+
+class _PdfMoneyCandidate {
+  const _PdfMoneyCandidate({
+    required this.raw,
+    required this.absAmount,
+    required this.explicitSign,
+    required this.columnRole,
+  });
+
+  final String raw;
+  final double absAmount;
+  final int? explicitSign;
+  final _PdfColumnRole columnRole;
+}
+
+class _PdfDateMatch {
+  const _PdfDateMatch({
+    required this.date,
+    required this.startIndex,
+    required this.endIndex,
+  });
+
+  final DateTime date;
+  final int startIndex;
+  final int endIndex;
+}
+
+class _StatementPeriod {
+  const _StatementPeriod({
+    required this.defaultYear,
+    this.startMonth,
+    this.startYear,
+    this.endMonth,
+    this.endYear,
+  });
+
+  final int defaultYear;
+  final int? startMonth;
+  final int? startYear;
+  final int? endMonth;
+  final int? endYear;
+
+  int resolveYearForMonth(int month) {
+    if (startYear != null &&
+        endYear != null &&
+        startYear != endYear &&
+        startMonth != null &&
+        endMonth != null) {
+      if (month >= startMonth!) return startYear!;
+      if (month <= endMonth!) return endYear!;
+    }
+    return defaultYear;
   }
 }
 
