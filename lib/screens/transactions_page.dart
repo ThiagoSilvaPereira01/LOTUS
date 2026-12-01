@@ -7,6 +7,7 @@ import '../utils/csv_exporter.dart';
 import '../utils/lotus_csv.dart';
 import '../widgets/add_transaction_sheet.dart';
 import '../widgets/delete_transaction_dialog.dart';
+import '../widgets/import_statement_sheet.dart';
 import '../widgets/month_selector.dart';
 import '../widgets/recurring_bills_sheet.dart';
 import '../widgets/transaction_tile.dart';
@@ -143,6 +144,21 @@ class _TransactionsPageState extends State<TransactionsPage> {
                             ),
                             padding: EdgeInsets.zero,
                             tooltip: 'Contas fixas',
+                          ),
+                          IconButton(
+                            onPressed: () =>
+                                ImportStatementSheet.show(context, store),
+                            icon: const Icon(
+                              Icons.upload_file_rounded,
+                              color: LotusColors.primary,
+                              size: 20,
+                            ),
+                            constraints: const BoxConstraints(
+                              minWidth: 34,
+                              minHeight: 34,
+                            ),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Importar extrato (.OFX / .CSV)',
                           ),
                           IconButton(
                             onPressed: () => _exportCsv(filtered),

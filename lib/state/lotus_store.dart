@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/lotus_repository.dart';
 import '../models/lotus_category.dart';
 import '../models/lotus_transaction.dart';
+import '../utils/bank_statement_parser.dart';
 import '../utils/lotus_formatters.dart';
 
 class CategoryChartSlice {
@@ -180,6 +181,45 @@ class LotusStore extends ChangeNotifier {
     for (final tx in created) {
       await repository.saveTransaction(tx);
     }
+  }
+
+  /// Batch-imports reviewed bank statement items from .OFX / .CSV.
+  Future<int> importParsedTransactions(
+    List<ParsedBankTransaction> items,
+  ) async {
+    final selected = items.where((i) => i.selected && i.amount > 0).toList();
+    if (selected.isEmpty) return 0;
+
+    final baseTs = DateTime.now().microsecondsSinceEpoch;
+    final created = <LotusTransaction>[];
+
+    for (var i = 0; i < selected.length; i++) {
+      final item = selected[i];
+      final cat = item.suggestedCategory;
+      final tx = LotusTransaction(
+        id: 'tx_imp_${baseTs}_$i',
+        type: item.type,
+        amount: item.amount,
+        categoryId: cat.id,
+        categoryName: cat.name,
+        categoryIcon: cat.icon,
+        categoryColor: cat.color,
+        description: item.description,
+        date: item.date,
+        paymentMethod: item.paymentMethod,
+        isRecurring: false,
+      );
+      created.add(tx);
+      _transactions.insert(0, tx);
+    }
+
+    _sortTransactions();
+    notifyListeners();
+
+    for (final tx in created) {
+      await repository.saveTransaction(tx);
+    }
+    return created.length;
   }
 
   Future<void> updateTransaction({

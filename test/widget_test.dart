@@ -6,6 +6,7 @@ import 'package:lotus/models/lotus_transaction.dart';
 import 'package:lotus/services/lotus_auth_service.dart';
 import 'package:lotus/services/lotus_update_service.dart';
 import 'package:lotus/state/lotus_store.dart';
+import 'package:lotus/utils/bank_statement_parser.dart';
 import 'package:lotus/utils/lotus_csv.dart';
 import 'package:lotus/utils/lotus_formatters.dart';
 import 'package:material_ui/material_ui.dart';
@@ -235,6 +236,115 @@ void main() {
     expect(LotusUpdateService.isNewerVersion('1.2.0', '1.10.0'), isTrue);
     expect(LotusUpdateService.isNewerVersion('1.0.0', 'v1.0.0'), isFalse);
     expect(LotusUpdateService.isNewerVersion('1.2.0', '1.1.9'), isFalse);
+  });
+
+  test('BankStatementParser parses Inter OFX/CSV, Bradesco CSV, Mercado Pago CSV and detects duplicates',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+    await store.clearAllTransactions();
+
+    // 1. Banco Inter OFX (SGML unclosed tags)
+    const interOfx = '''
+<OFX>
+<BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20261114
+<TRNAMT>-42.90
+<MEMO>Compra no debito IFOOD *RESTAURANTE
+</STMTTRN>
+<STMTTRN>
+<TRNTYPE>CREDIT
+<DTPOSTED>20261105
+<TRNAMT>5200.00
+<MEMO>Pix recebido Salario Empresa
+</STMTTRN>
+</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>
+''';
+    final ofxParsed = BankStatementParser.parse(
+      filename: 'extrato_inter.ofx',
+      content: interOfx,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(ofxParsed.items.length, 2);
+    expect(ofxParsed.items.first.suggestedCategory.name, 'Alimentação');
+    expect(ofxParsed.items.last.type, 'receita');
+    expect(ofxParsed.items.last.suggestedCategory.name, 'Salário');
+
+    // Import and verify re-parsing marks both as duplicates
+    final imported = await store.importParsedTransactions(ofxParsed.items);
+    expect(imported, 2);
+    final reparsed = BankStatementParser.parse(
+      filename: 'extrato_inter.ofx',
+      content: interOfx,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(reparsed.duplicateCount, 2);
+    expect(reparsed.items.every((i) => !i.selected), isTrue);
+
+    // 2. Banco Inter CSV (with 4-line preamble)
+    const interCsv = '''
+Extrato Conta Corrente
+Conta;0001-9
+Periodo;01/11/2026 a 30/11/2026
+Saldo;3.500,00
+Data Lançamento;Histórico;Descrição;Valor;Saldo
+18/11/2026;Compra no débito;UBER *TRIP;-28,50;3.471,50
+''';
+    final interParsed = BankStatementParser.parse(
+      filename: 'inter_nov.csv',
+      content: interCsv,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(interParsed.items.length, 1);
+    expect(interParsed.items.first.amount, 28.50);
+    expect(interParsed.items.first.suggestedCategory.name, 'Transporte');
+
+    // 3. Bradesco CSV (separate Crédito and Débito columns)
+    const bradescoCsv = '''
+Bradesco Internet Banking
+Data;Lançamento;Dcto.;Crédito (R\$);Débito (R\$);Saldo (R\$)
+20/11/2026;NETFLIX.COM;12345;;55,90;1.200,00
+21/11/2026;PIX RECEBIDO FREELA;999;900,00;;2.100,00
+''';
+    final bradParsed = BankStatementParser.parse(
+      filename: 'bradesco.csv',
+      content: bradescoCsv,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(bradParsed.items.length, 2);
+    final netflix = bradParsed.items.firstWhere(
+      (i) => i.description.contains('NETFLIX'),
+    );
+    expect(netflix.type, 'despesa');
+    expect(netflix.amount, 55.90);
+    expect(netflix.suggestedCategory.name, 'Assinaturas');
+
+    // 4. Mercado Pago CSV
+    const mpCsv = '''
+RELEASE_DATE;TRANSACTION_TYPE;DESCRIPTION;TRANSACTION_NET_AMOUNT
+22-11-2026;Pagamento;Drogaria Drogasil;-64,20
+''';
+    final mpParsed = BankStatementParser.parse(
+      filename: 'mercado_pago.csv',
+      content: mpCsv,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(mpParsed.items.length, 1);
+    expect(mpParsed.items.first.amount, 64.20);
+    expect(mpParsed.items.first.suggestedCategory.name, 'Saúde');
   });
 
   testWidgets('LotusAuthGate shows Minimal AuthPage and enters Local Mode',

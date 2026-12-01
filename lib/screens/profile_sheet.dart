@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/lotus_update_service.dart';
 import '../state/lotus_store.dart';
 import '../theme/lotus_theme.dart';
+import '../widgets/import_statement_sheet.dart';
 import '../widgets/recurring_bills_sheet.dart';
 import '../widgets/update_dialog.dart';
 
@@ -264,6 +265,25 @@ class _ProfileSheetState extends State<ProfileSheet> {
                   ),
                   const SizedBox(height: 10),
                 ],
+
+                // Import bank statement (.OFX / .CSV)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    ImportStatementSheet.show(context, store);
+                  },
+                  icon: const Icon(Icons.upload_file_rounded, size: 17),
+                  label: const Text('Importar extrato (Inter / Bradesco / MP)'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: LotusColors.primaryText,
+                    side: const BorderSide(color: LotusColors.border),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
 
                 // Recurring bills manager shortcut
                 OutlinedButton.icon(
