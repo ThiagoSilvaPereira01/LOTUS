@@ -1,11 +1,11 @@
 {
-    "name": "lotus",
-    "short_name": "lotus",
+    "name": "Lotus — Controle Financeiro",
+    "short_name": "Lotus",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0A0A0A",
+    "theme_color": "#0A0A0A",
+    "description": "Controle financeiro pessoal 100% manual e privado.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
