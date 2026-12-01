@@ -4,6 +4,7 @@ import 'package:lotus/data/lotus_repository.dart';
 import 'package:lotus/main.dart';
 import 'package:lotus/models/lotus_transaction.dart';
 import 'package:lotus/services/lotus_auth_service.dart';
+import 'package:lotus/services/lotus_update_service.dart';
 import 'package:lotus/state/lotus_store.dart';
 import 'package:lotus/utils/lotus_csv.dart';
 import 'package:lotus/utils/lotus_formatters.dart';
@@ -228,6 +229,14 @@ void main() {
     expect(find.text('Orçamento total do mês'), findsOneWidget);
   });
 
+  test('LotusUpdateService compares semantic versions accurately', () {
+    expect(LotusUpdateService.isNewerVersion('1.0.0', 'v1.0.1'), isTrue);
+    expect(LotusUpdateService.isNewerVersion('1.0.0', '1.1.0'), isTrue);
+    expect(LotusUpdateService.isNewerVersion('1.2.0', '1.10.0'), isTrue);
+    expect(LotusUpdateService.isNewerVersion('1.0.0', 'v1.0.0'), isFalse);
+    expect(LotusUpdateService.isNewerVersion('1.2.0', '1.1.9'), isFalse);
+  });
+
   testWidgets('LotusAuthGate shows Minimal AuthPage and enters Local Mode',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -237,6 +246,7 @@ void main() {
       LotusApp(
         prefs: prefs,
         authService: LotusAuthService(),
+        enableUpdateCheck: false,
       ),
     );
     await tester.pumpAndSettle();

@@ -9,10 +9,12 @@ import 'screens/home_page.dart';
 import 'screens/profile_sheet.dart';
 import 'screens/transactions_page.dart';
 import 'services/lotus_auth_service.dart';
+import 'services/lotus_update_service.dart';
 import 'state/lotus_store.dart';
 import 'theme/lotus_theme.dart';
 import 'widgets/add_transaction_sheet.dart';
 import 'widgets/lotus_nav_bar.dart';
+import 'widgets/update_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,11 +35,13 @@ class LotusApp extends StatelessWidget {
     this.store,
     this.prefs,
     this.authService,
+    this.enableUpdateCheck = true,
   });
 
   final LotusStore? store;
   final SharedPreferences? prefs;
   final LotusAuthService? authService;
+  final bool enableUpdateCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -48,10 +52,14 @@ class LotusApp extends StatelessWidget {
       darkTheme: LotusTheme.darkTheme,
       themeMode: ThemeMode.dark,
       home: store != null
-          ? LotusShell(store: store!)
+          ? LotusShell(
+              store: store!,
+              enableUpdateCheck: false,
+            )
           : LotusAuthGate(
               prefs: prefs!,
               authService: authService ?? LotusAuthService(),
+              enableUpdateCheck: enableUpdateCheck,
             ),
     );
   }
@@ -62,10 +70,12 @@ class LotusAuthGate extends StatefulWidget {
     super.key,
     required this.prefs,
     required this.authService,
+    this.enableUpdateCheck = true,
   });
 
   final SharedPreferences prefs;
   final LotusAuthService authService;
+  final bool enableUpdateCheck;
 
   @override
   State<LotusAuthGate> createState() => _LotusAuthGateState();
@@ -170,6 +180,7 @@ class _LotusAuthGateState extends State<LotusAuthGate> {
             store: _activeStore!,
             userEmail: user.email,
             onSignOut: _signOut,
+            enableUpdateCheck: widget.enableUpdateCheck,
           );
         }
 
@@ -180,6 +191,7 @@ class _LotusAuthGateState extends State<LotusAuthGate> {
           return LotusShell(
             store: _activeStore!,
             onOpenLogin: _openLoginScreen,
+            enableUpdateCheck: widget.enableUpdateCheck,
           );
         }
 
@@ -223,12 +235,14 @@ class LotusShell extends StatefulWidget {
     this.userEmail,
     this.onSignOut,
     this.onOpenLogin,
+    this.enableUpdateCheck = true,
   });
 
   final LotusStore store;
   final String? userEmail;
   final VoidCallback? onSignOut;
   final VoidCallback? onOpenLogin;
+  final bool enableUpdateCheck;
 
   @override
   State<LotusShell> createState() => _LotusShellState();
@@ -236,6 +250,22 @@ class LotusShell extends StatefulWidget {
 
 class _LotusShellState extends State<LotusShell> {
   int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enableUpdateCheck) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _checkAppUpdateSilently();
+      });
+    }
+  }
+
+  Future<void> _checkAppUpdateSilently() async {
+    final info = await LotusUpdateService.checkForUpdates();
+    if (!mounted || info == null || !info.hasUpdate) return;
+    await showLotusUpdateDialog(context, info);
+  }
 
   Widget _buildActivePage() {
     switch (_currentIndex) {

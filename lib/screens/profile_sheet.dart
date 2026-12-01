@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/lotus_update_service.dart';
 import '../state/lotus_store.dart';
 import '../theme/lotus_theme.dart';
 import '../widgets/recurring_bills_sheet.dart';
+import '../widgets/update_dialog.dart';
 
 class ProfileSheet extends StatefulWidget {
   const ProfileSheet({
@@ -44,11 +46,42 @@ class ProfileSheet extends StatefulWidget {
 
 class _ProfileSheetState extends State<ProfileSheet> {
   late final TextEditingController _nameController;
+  String _appVersion = LotusUpdateService.fallbackVersion;
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.store.userName);
+    LotusUpdateService.getCurrentVersion().then((ver) {
+      if (mounted) setState(() => _appVersion = ver);
+    });
+  }
+
+  Future<void> _checkUpdates() async {
+    setState(() => _checkingUpdate = true);
+    final info = await LotusUpdateService.checkForUpdates();
+    if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+
+    if (info != null && info.hasUpdate) {
+      Navigator.of(context).pop();
+      await showLotusUpdateDialog(context, info);
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        content: Text(
+          info == null
+              ? 'Versão atual: v$_appVersion (nenhuma release publicada ainda no GitHub).'
+              : 'Você já está na versão mais recente (v$_appVersion).',
+        ),
+        duration: const Duration(seconds: 3),
+      ),
+    );
   }
 
   @override
@@ -249,6 +282,35 @@ class _ProfileSheetState extends State<ProfileSheet> {
                   ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: LotusColors.primaryText,
+                    side: const BorderSide(color: LotusColors.border),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // Check for App Updates (GitHub Releases)
+                OutlinedButton.icon(
+                  onPressed: _checkingUpdate ? null : _checkUpdates,
+                  icon: _checkingUpdate
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: LotusColors.primary,
+                          ),
+                        )
+                      : const Icon(Icons.system_update_rounded, size: 17),
+                  label: Text(
+                    _checkingUpdate
+                        ? 'Verificando atualizações...'
+                        : 'Verificar atualizações (v$_appVersion)',
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: LotusColors.secondaryText,
                     side: const BorderSide(color: LotusColors.border),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(
