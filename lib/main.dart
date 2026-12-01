@@ -9,10 +9,12 @@ import 'screens/home_page.dart';
 import 'screens/profile_sheet.dart';
 import 'screens/transactions_page.dart';
 import 'services/lotus_auth_service.dart';
+import 'services/lotus_biometric_service.dart';
 import 'services/lotus_update_service.dart';
 import 'state/lotus_store.dart';
 import 'theme/lotus_theme.dart';
 import 'widgets/add_transaction_sheet.dart';
+import 'widgets/biometric_lock_gate.dart';
 import 'widgets/lotus_nav_bar.dart';
 import 'widgets/update_dialog.dart';
 
@@ -45,22 +47,30 @@ class LotusApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final activePrefs = prefs ?? store?.prefs;
+    final homeChild = store != null
+        ? LotusShell(
+            store: store!,
+            enableUpdateCheck: false,
+          )
+        : LotusAuthGate(
+            prefs: prefs!,
+            authService: authService ?? LotusAuthService(),
+            enableUpdateCheck: enableUpdateCheck,
+          );
+
     return MaterialApp(
       title: 'Lotus — Controle Financeiro',
       debugShowCheckedModeBanner: false,
       theme: LotusTheme.darkTheme,
       darkTheme: LotusTheme.darkTheme,
       themeMode: ThemeMode.dark,
-      home: store != null
-          ? LotusShell(
-              store: store!,
-              enableUpdateCheck: false,
+      home: activePrefs != null && enableUpdateCheck
+          ? BiometricLockGate(
+              biometricService: LotusBiometricService(prefs: activePrefs),
+              child: homeChild,
             )
-          : LotusAuthGate(
-              prefs: prefs!,
-              authService: authService ?? LotusAuthService(),
-              enableUpdateCheck: enableUpdateCheck,
-            ),
+          : homeChild,
     );
   }
 }

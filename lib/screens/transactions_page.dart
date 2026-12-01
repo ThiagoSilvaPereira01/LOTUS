@@ -30,6 +30,7 @@ class _TransactionsPageState extends State<TransactionsPage> {
   DateTime _filterMonth = DateTime(DateTime.now().year, DateTime.now().month);
   String _filterType = 'todos';
   String _filterCategory = 'Todas';
+  String _filterAccountId = 'todas';
   String _searchQuery = '';
 
   @override
@@ -93,6 +94,7 @@ class _TransactionsPageState extends State<TransactionsPage> {
       type: _filterType,
       categoryName: safeCategory,
       searchQuery: _searchQuery,
+      accountId: _filterAccountId,
     );
 
     return LayoutBuilder(
@@ -295,6 +297,34 @@ class _TransactionsPageState extends State<TransactionsPage> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+
+                  // Bank / Account filter pills
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        _FilterChip(
+                          label: 'Todas contas',
+                          selected: _filterAccountId == 'todas',
+                          onTap: () =>
+                              setState(() => _filterAccountId = 'todas'),
+                        ),
+                        ...store.accounts.map(
+                          (acc) => Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _FilterChip(
+                              label: acc.name,
+                              dotColor: acc.color,
+                              selected: _filterAccountId == acc.id,
+                              onTap: () =>
+                                  setState(() => _filterAccountId = acc.id),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -362,6 +392,8 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                 child: TransactionTile(
                                   transaction: tx,
                                   hideBalance: store.hideBalance,
+                                  accountName:
+                                      store.accountById(tx.accountId).name,
                                   grouped: true,
                                   showBottomDivider:
                                       index != filtered.length - 1,
@@ -391,11 +423,13 @@ class _FilterChip extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.dotColor,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final Color? dotColor;
 
   @override
   Widget build(BuildContext context) {
@@ -411,18 +445,36 @@ class _FilterChip extends StatelessWidget {
               : LotusColors.secondaryBackground,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: selected ? LotusColors.primary : LotusColors.border,
+            color: selected
+                ? (dotColor ?? LotusColors.primary)
+                : LotusColors.border,
           ),
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected
-                ? LotusColors.primaryText
-                : LotusColors.secondaryText,
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (dotColor != null) ...<Widget>[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                color: selected
+                    ? LotusColors.primaryText
+                    : LotusColors.secondaryText,
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/lotus_repository.dart';
+import '../models/lotus_account.dart';
 import '../models/lotus_category.dart';
+import '../models/lotus_goal.dart';
 import '../models/lotus_transaction.dart';
 import '../utils/bank_statement_parser.dart';
 import '../utils/lotus_formatters.dart';
@@ -45,7 +47,19 @@ class UpcomingCreditBill {
   final int itemCount;
 }
 
-/// Central App State for Lotus (analogous to FlutterFlow App State + Queries).
+class AccountBalanceSummary {
+  const AccountBalanceSummary({
+    required this.account,
+    required this.balance,
+    required this.transactionCount,
+  });
+
+  final LotusAccount account;
+  final double balance;
+  final int transactionCount;
+}
+
+/// Central App State for Lotus (Accounts, Categories, Transactions, Goals).
 class LotusStore extends ChangeNotifier {
   LotusStore({
     required this.repository,
@@ -58,19 +72,24 @@ class LotusStore extends ChangeNotifier {
   static const String _hideBalanceKey = 'lotus_hide_balance';
   static const String _userNameKey = 'lotus_user_name';
   static const String _seededKey = 'lotus_initial_seed_v1';
+  static const String _goalsSeededKey = 'lotus_goals_seed_v1';
 
   bool _hideBalance = false;
   String _userName = 'Você';
   bool _isLoading = true;
+  List<LotusAccount> _accounts = <LotusAccount>[];
   List<LotusCategory> _categories = <LotusCategory>[];
   List<LotusTransaction> _transactions = <LotusTransaction>[];
+  List<LotusGoal> _goals = <LotusGoal>[];
 
   bool get hideBalance => _hideBalance;
   String get userName => _userName;
   bool get isLoading => _isLoading;
   bool get isCloudSynced => repository.isCloudSynced;
+  List<LotusAccount> get accounts => List.unmodifiable(_accounts);
   List<LotusCategory> get categories => List.unmodifiable(_categories);
   List<LotusTransaction> get transactions => List.unmodifiable(_transactions);
+  List<LotusGoal> get goals => List.unmodifiable(_goals);
 
   Future<void> init() async {
     _isLoading = true;
@@ -79,16 +98,28 @@ class LotusStore extends ChangeNotifier {
     _hideBalance = prefs.getBool(_hideBalanceKey) ?? false;
     _userName = prefs.getString(_userNameKey) ?? 'Você';
 
+    _accounts = await repository.loadAccounts();
     _categories = await repository.loadCategories();
     _transactions = await repository.loadTransactions();
+    _goals = await repository.loadGoals();
 
-    final alreadySeeded = prefs.getBool(_seededKey) ?? false;
+    if (_accounts.isEmpty) {
+      await _seedDefaultAccounts();
+    }
     if (_categories.isEmpty) {
       await _seedDefaultCategories();
     }
+
+    final alreadySeeded = prefs.getBool(_seededKey) ?? false;
     if (!alreadySeeded && _transactions.isEmpty) {
       await seedSampleTransactions();
       await prefs.setBool(_seededKey, true);
+    }
+
+    final goalsSeeded = prefs.getBool(_goalsSeededKey) ?? false;
+    if (!goalsSeeded && _goals.isEmpty) {
+      await _seedDefaultGoals();
+      await prefs.setBool(_goalsSeededKey, true);
     }
 
     _sortTransactions();
@@ -110,6 +141,75 @@ class LotusStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  // -------------------------
+  // Accounts (Banks / Wallets)
+  // -------------------------
+
+  LotusAccount accountById(String accountId) {
+    for (final acc in _accounts) {
+      if (acc.id == accountId) return acc;
+    }
+    if (_accounts.isNotEmpty) return _accounts.first;
+    return const LotusAccount(
+      id: 'acc_inter',
+      name: 'Inter',
+      icon: '🏦',
+      color: Color(0xFFFF7A00),
+    );
+  }
+
+  double balanceForAccount(String accountId) {
+    final acc = accountById(accountId);
+    final now = DateTime.now();
+    final endOfCurrentMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+    var balance = acc.initialBalance;
+    for (final t in _transactions) {
+      if (t.accountId != accountId) continue;
+      if (t.date.isAfter(endOfCurrentMonth)) continue;
+      if (t.isIncome) {
+        balance += t.amount;
+      } else {
+        balance -= t.amount;
+      }
+    }
+    return balance;
+  }
+
+  List<AccountBalanceSummary> get accountSummaries {
+    final now = DateTime.now();
+    final endOfCurrentMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+    return _accounts.map((acc) {
+      var bal = acc.initialBalance;
+      var count = 0;
+      for (final t in _transactions) {
+        if (t.accountId != acc.id) continue;
+        if (t.date.isAfter(endOfCurrentMonth)) continue;
+        count++;
+        bal += t.isIncome ? t.amount : -t.amount;
+      }
+      return AccountBalanceSummary(
+        account: acc,
+        balance: bal,
+        transactionCount: count,
+      );
+    }).toList();
+  }
+
+  Future<void> saveAccount(LotusAccount account) async {
+    final idx = _accounts.indexWhere((a) => a.id == account.id);
+    if (idx >= 0) {
+      _accounts[idx] = account;
+    } else {
+      _accounts.add(account);
+    }
+    notifyListeners();
+    await repository.saveAccount(account);
+  }
+
+  // -------------------------
+  // Transactions
+  // -------------------------
+
   Future<void> addTransaction({
     required String type,
     required double amount,
@@ -118,6 +218,7 @@ class LotusStore extends ChangeNotifier {
     required DateTime date,
     required String paymentMethod,
     required bool isRecurring,
+    String accountId = 'acc_inter',
     int installments = 1,
   }) async {
     final cleanedDesc =
@@ -140,6 +241,7 @@ class LotusStore extends ChangeNotifier {
         date: date,
         paymentMethod: paymentMethod,
         isRecurring: isRecurring,
+        accountId: accountId,
       );
 
       _transactions.insert(0, tx);
@@ -167,6 +269,7 @@ class LotusStore extends ChangeNotifier {
         date: LotusFormatters.addMonthsClamped(date, i),
         paymentMethod: paymentMethod,
         isRecurring: false,
+        accountId: accountId,
         installmentGroupId: groupId,
         installmentNumber: i + 1,
         installmentTotal: count,
@@ -185,8 +288,9 @@ class LotusStore extends ChangeNotifier {
 
   /// Batch-imports reviewed bank statement items from .OFX / .CSV.
   Future<int> importParsedTransactions(
-    List<ParsedBankTransaction> items,
-  ) async {
+    List<ParsedBankTransaction> items, {
+    String accountId = 'acc_inter',
+  }) async {
     final selected = items.where((i) => i.selected && i.amount > 0).toList();
     if (selected.isEmpty) return 0;
 
@@ -208,6 +312,7 @@ class LotusStore extends ChangeNotifier {
         date: item.date,
         paymentMethod: item.paymentMethod,
         isRecurring: false,
+        accountId: accountId,
       );
       created.add(tx);
       _transactions.insert(0, tx);
@@ -231,6 +336,7 @@ class LotusStore extends ChangeNotifier {
     required DateTime date,
     required String paymentMethod,
     required bool isRecurring,
+    String? accountId,
   }) async {
     final updated = existing.copyWith(
       type: type,
@@ -244,6 +350,7 @@ class LotusStore extends ChangeNotifier {
       date: date,
       paymentMethod: paymentMethod,
       isRecurring: existing.isInstallment ? false : isRecurring,
+      accountId: accountId ?? existing.accountId,
     );
 
     final idx = _transactions.indexWhere((t) => t.id == existing.id);
@@ -281,6 +388,10 @@ class LotusStore extends ChangeNotifier {
     await repository.clearAllTransactions();
   }
 
+  // -------------------------
+  // Categories
+  // -------------------------
+
   Future<void> saveCategory(LotusCategory category) async {
     final idx = _categories.indexWhere((c) => c.id == category.id);
     if (idx >= 0) {
@@ -302,12 +413,55 @@ class LotusStore extends ChangeNotifier {
     return _categories.where((c) => c.type == type).toList();
   }
 
-  /// Overall balance up to the end of the current month so future credit
-  /// installments don't prematurely deduct from today's balance.
+  // -------------------------
+  // Goals (Caixinhas)
+  // -------------------------
+
+  double get totalGoalsSaved =>
+      _goals.fold<double>(0.0, (sum, g) => sum + g.currentAmount);
+
+  double get totalGoalsTarget =>
+      _goals.fold<double>(0.0, (sum, g) => sum + g.targetAmount);
+
+  Future<void> saveGoal(LotusGoal goal) async {
+    final idx = _goals.indexWhere((g) => g.id == goal.id);
+    if (idx >= 0) {
+      _goals[idx] = goal;
+    } else {
+      _goals.add(goal);
+    }
+    notifyListeners();
+    await repository.saveGoal(goal);
+  }
+
+  Future<void> deleteGoal(String goalId) async {
+    _goals.removeWhere((g) => g.id == goalId);
+    notifyListeners();
+    await repository.deleteGoal(goalId);
+  }
+
+  /// Adds (or withdraws if negative) [delta] from a goal safely (>= 0).
+  Future<void> contributeToGoal(String goalId, double delta) async {
+    final idx = _goals.indexWhere((g) => g.id == goalId);
+    if (idx < 0) return;
+    final goal = _goals[idx];
+    final nextAmount = (goal.currentAmount + delta).clamp(0.0, double.infinity);
+    final updated = goal.copyWith(currentAmount: nextAmount);
+    _goals[idx] = updated;
+    notifyListeners();
+    await repository.saveGoal(updated);
+  }
+
+  // -------------------------
+  // Aggregations & Analytics
+  // -------------------------
+
+  /// Consolidated balance across all accounts up to the end of current month.
   double get totalBalance {
     final now = DateTime.now();
     final endOfCurrentMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
-    var balance = 0.0;
+    var balance =
+        _accounts.fold<double>(0.0, (sum, a) => sum + a.initialBalance);
     for (final t in _transactions) {
       if (t.date.isAfter(endOfCurrentMonth)) continue;
       if (t.isIncome) {
@@ -319,7 +473,6 @@ class LotusStore extends ChangeNotifier {
     return balance;
   }
 
-  /// Monthly sum for "receita" or "despesa".
   double monthlyTotal(DateTime month, String type) {
     var total = 0.0;
     for (final t in _transactions) {
@@ -332,7 +485,6 @@ class LotusStore extends ChangeNotifier {
     return total;
   }
 
-  /// Latest N transactions in [month] (or up to current month if omitted).
   List<LotusTransaction> latestTransactions([int limit = 5, DateTime? month]) {
     final Iterable<LotusTransaction> source;
     if (month != null) {
@@ -348,7 +500,6 @@ class LotusStore extends ChangeNotifier {
     return List.unmodifiable(source.take(limit));
   }
 
-  /// Expense breakdown for the Donut Chart in a specific month.
   List<CategoryChartSlice> expenseSlicesForMonth(DateTime month) {
     final totals = <String, double>{};
     final icons = <String, String>{};
@@ -384,12 +535,12 @@ class LotusStore extends ChangeNotifier {
         .toList();
   }
 
-  /// Multi-criteria filter for TransactionsPage (Extrato).
   List<LotusTransaction> filterTransactions({
     required DateTime month,
     required String type,
     required String categoryName,
     required String searchQuery,
+    String accountId = 'todas',
   }) {
     final normalizedType = type.toLowerCase().trim();
     final normalizedCategory = categoryName.trim();
@@ -409,11 +560,18 @@ class LotusStore extends ChangeNotifier {
           t.categoryName != normalizedCategory) {
         return false;
       }
+      if (accountId != 'todas' &&
+          accountId.isNotEmpty &&
+          t.accountId != accountId) {
+        return false;
+      }
       if (query.isNotEmpty) {
+        final accName = accountById(t.accountId).name.toLowerCase();
         final matchDesc = t.description.toLowerCase().contains(query);
         final matchCat = t.categoryName.toLowerCase().contains(query);
         final matchPay = t.paymentMethod.toLowerCase().contains(query);
-        if (!matchDesc && !matchCat && !matchPay) {
+        final matchAcc = accName.contains(query);
+        if (!matchDesc && !matchCat && !matchPay && !matchAcc) {
           return false;
         }
       }
@@ -421,7 +579,6 @@ class LotusStore extends ChangeNotifier {
     }).toList();
   }
 
-  /// Category names available for dropdown filtering.
   List<String> get filterCategoryOptions {
     final names = <String>{
       ..._categories.map((c) => c.name),
@@ -431,7 +588,6 @@ class LotusStore extends ChangeNotifier {
     return <String>['Todas', ...sorted];
   }
 
-  /// Total spent in a category during [month].
   double spentForCategory(LotusCategory category, DateTime month) {
     var total = 0.0;
     for (final t in _transactions) {
@@ -445,16 +601,14 @@ class LotusStore extends ChangeNotifier {
     return total;
   }
 
-  /// Safe 0.0..1.0 ratio for LinearProgressIndicator.
   double budgetProgress(double spent, double monthlyLimit) {
     if (monthlyLimit <= 0) return 0.0;
     return (spent / monthlyLimit).clamp(0.0, 1.0);
   }
 
-  /// Cashflow trend for the 6 months ending in [anchorMonth].
   List<MonthlyCashflowPoint> sixMonthCashflow(DateTime anchorMonth) {
     return List<MonthlyCashflowPoint>.generate(6, (index) {
-      final offset = index - 5; // -5, -4, -3, -2, -1, 0
+      final offset = index - 5;
       final month = LotusFormatters.changeMonth(anchorMonth, offset);
       return MonthlyCashflowPoint(
         month: month,
@@ -464,7 +618,6 @@ class LotusStore extends ChangeNotifier {
     });
   }
 
-  /// Fraction of income saved in [month] (can be negative if spent > income).
   double savingsRateForMonth(DateTime month) {
     final income = monthlyTotal(month, 'receita');
     final expense = monthlyTotal(month, 'despesa');
@@ -472,14 +625,11 @@ class LotusStore extends ChangeNotifier {
     return (income - expense) / income;
   }
 
-  /// Largest spending category in [month], or null if no expenses exist.
   CategoryChartSlice? topExpenseCategory(DateTime month) {
     final slices = expenseSlicesForMonth(month);
     return slices.isEmpty ? null : slices.first;
   }
 
-  /// Upcoming credit-card expenses (installments or scheduled credit items)
-  /// across the next [monthsAhead] months after [anchorMonth].
   List<UpcomingCreditBill> upcomingCreditBills(
     DateTime anchorMonth, {
     int monthsAhead = 3,
@@ -505,10 +655,13 @@ class LotusStore extends ChangeNotifier {
     });
   }
 
+  // -------------------------
+  // Recurring Bills
+  // -------------------------
+
   String _recurringSignature(LotusTransaction tx) =>
       '${tx.type}|${tx.categoryId}|${tx.description.trim().toLowerCase()}';
 
-  /// Unique recurring templates ordered by most recent occurrence first.
   List<LotusTransaction> get recurringTemplates {
     final seen = <String>{};
     final result = <LotusTransaction>[];
@@ -522,7 +675,6 @@ class LotusStore extends ChangeNotifier {
     return List.unmodifiable(result);
   }
 
-  /// Checks if a recurring template has already been recorded in [month].
   bool isRecurringAppliedInMonth(LotusTransaction template, DateTime month) {
     final targetSig = _recurringSignature(template);
     return _transactions.any(
@@ -533,14 +685,12 @@ class LotusStore extends ChangeNotifier {
     );
   }
 
-  /// Recurring templates not yet applied in [month].
   List<LotusTransaction> pendingRecurringForMonth(DateTime month) {
     return recurringTemplates
         .where((tpl) => !isRecurringAppliedInMonth(tpl, month))
         .toList();
   }
 
-  /// Applies a single recurring template into [month] (no-op if already present).
   Future<bool> applyRecurringTemplateToMonth(
     LotusTransaction template,
     DateTime month,
@@ -569,6 +719,7 @@ class LotusStore extends ChangeNotifier {
       date: targetDate,
       paymentMethod: template.paymentMethod,
       isRecurring: true,
+      accountId: template.accountId,
     );
 
     _transactions.insert(0, clone);
@@ -578,7 +729,6 @@ class LotusStore extends ChangeNotifier {
     return true;
   }
 
-  /// Applies all pending recurring bills into [month] in one tap.
   Future<int> applyPendingRecurringForMonth(DateTime month) async {
     final pending = pendingRecurringForMonth(month);
     if (pending.isEmpty) return 0;
@@ -608,6 +758,7 @@ class LotusStore extends ChangeNotifier {
         ),
         paymentMethod: tpl.paymentMethod,
         isRecurring: true,
+        accountId: tpl.accountId,
       );
       created.add(tx);
       _transactions.insert(0, tx);
@@ -619,6 +770,44 @@ class LotusStore extends ChangeNotifier {
       await repository.saveTransaction(tx);
     }
     return created.length;
+  }
+
+  // -------------------------
+  // Initial Seeding
+  // -------------------------
+
+  Future<void> _seedDefaultAccounts() async {
+    const defaults = <LotusAccount>[
+      LotusAccount(
+        id: 'acc_inter',
+        name: 'Inter',
+        icon: '🏦',
+        color: Color(0xFFFF7A00),
+      ),
+      LotusAccount(
+        id: 'acc_bradesco',
+        name: 'Bradesco',
+        icon: '🏛️',
+        color: Color(0xFFCC092F),
+      ),
+      LotusAccount(
+        id: 'acc_mp',
+        name: 'Mercado Pago',
+        icon: '💳',
+        color: Color(0xFF009EE3),
+      ),
+      LotusAccount(
+        id: 'acc_cash',
+        name: 'Dinheiro',
+        icon: '💵',
+        color: Color(0xFF10B981),
+      ),
+    ];
+
+    _accounts = List<LotusAccount>.from(defaults);
+    for (final acc in defaults) {
+      await repository.saveAccount(acc);
+    }
   }
 
   Future<void> _seedDefaultCategories() async {
@@ -695,7 +884,40 @@ class LotusStore extends ChangeNotifier {
     }
   }
 
-  /// Populates realistic sample transactions in the current month for instant preview.
+  Future<void> _seedDefaultGoals() async {
+    const defaults = <LotusGoal>[
+      LotusGoal(
+        id: 'goal_reserva',
+        name: 'Reserva de Emergência',
+        icon: '🛡️',
+        color: Color(0xFF10B981),
+        targetAmount: 15000,
+        currentAmount: 4500,
+      ),
+      LotusGoal(
+        id: 'goal_viagem',
+        name: 'Viagem',
+        icon: '✈️',
+        color: Color(0xFF3B82F6),
+        targetAmount: 5000,
+        currentAmount: 1200,
+      ),
+      LotusGoal(
+        id: 'goal_setup',
+        name: 'Setup / Tech',
+        icon: '💻',
+        color: Color(0xFFE50914),
+        targetAmount: 4000,
+        currentAmount: 950,
+      ),
+    ];
+
+    _goals = List<LotusGoal>.from(defaults);
+    for (final goal in defaults) {
+      await repository.saveGoal(goal);
+    }
+  }
+
   Future<void> seedSampleTransactions() async {
     final now = DateTime.now();
     final sample = <LotusTransaction>[
@@ -711,6 +933,7 @@ class LotusStore extends ChangeNotifier {
         date: DateTime(now.year, now.month, 5, 9, 0),
         paymentMethod: 'Pix',
         isRecurring: true,
+        accountId: 'acc_inter',
       ),
       LotusTransaction(
         id: 'seed_2',
@@ -724,6 +947,7 @@ class LotusStore extends ChangeNotifier {
         date: DateTime(now.year, now.month, 7, 10, 30),
         paymentMethod: 'Pix',
         isRecurring: true,
+        accountId: 'acc_inter',
       ),
       LotusTransaction(
         id: 'seed_3',
@@ -737,6 +961,7 @@ class LotusStore extends ChangeNotifier {
         date: DateTime(now.year, now.month, 12, 18, 15),
         paymentMethod: 'Crédito',
         isRecurring: false,
+        accountId: 'acc_bradesco',
       ),
       LotusTransaction(
         id: 'seed_4',
@@ -750,6 +975,7 @@ class LotusStore extends ChangeNotifier {
         date: DateTime(now.year, now.month, 16, 14, 40),
         paymentMethod: 'Débito',
         isRecurring: false,
+        accountId: 'acc_mp',
       ),
       LotusTransaction(
         id: 'seed_5',
@@ -763,6 +989,7 @@ class LotusStore extends ChangeNotifier {
         date: DateTime(now.year, now.month, 18, 8, 0),
         paymentMethod: 'Crédito',
         isRecurring: true,
+        accountId: 'acc_inter',
       ),
       LotusTransaction(
         id: 'seed_6',
@@ -776,6 +1003,7 @@ class LotusStore extends ChangeNotifier {
         date: DateTime(now.year, now.month, 20, 16, 0),
         paymentMethod: 'Pix',
         isRecurring: false,
+        accountId: 'acc_mp',
       ),
     ];
 

@@ -14,6 +14,7 @@ class LotusTransaction {
     required this.date,
     required this.paymentMethod,
     required this.isRecurring,
+    this.accountId = 'acc_inter',
     this.installmentGroupId,
     this.installmentNumber,
     this.installmentTotal,
@@ -30,6 +31,7 @@ class LotusTransaction {
   final DateTime date;
   final String paymentMethod; // "Pix", "Crédito", "Débito", "Dinheiro"
   final bool isRecurring;
+  final String accountId;
   final String? installmentGroupId;
   final int? installmentNumber;
   final int? installmentTotal;
@@ -54,6 +56,7 @@ class LotusTransaction {
     DateTime? date,
     String? paymentMethod,
     bool? isRecurring,
+    String? accountId,
     String? installmentGroupId,
     int? installmentNumber,
     int? installmentTotal,
@@ -70,6 +73,7 @@ class LotusTransaction {
       date: date ?? this.date,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       isRecurring: isRecurring ?? this.isRecurring,
+      accountId: accountId ?? this.accountId,
       installmentGroupId: installmentGroupId ?? this.installmentGroupId,
       installmentNumber: installmentNumber ?? this.installmentNumber,
       installmentTotal: installmentTotal ?? this.installmentTotal,
@@ -89,6 +93,7 @@ class LotusTransaction {
       'date': forFirestore ? Timestamp.fromDate(date) : date.toIso8601String(),
       'payment_method': paymentMethod,
       'is_recurring': isRecurring,
+      'account_id': accountId,
       'installment_group_id': installmentGroupId,
       'installment_number': installmentNumber,
       'installment_total': installmentTotal,
@@ -127,6 +132,7 @@ class LotusTransaction {
       date: parsedDate,
       paymentMethod: map['payment_method'] as String? ?? 'Pix',
       isRecurring: map['is_recurring'] as bool? ?? false,
+      accountId: map['account_id'] as String? ?? 'acc_inter',
       installmentGroupId: map['installment_group_id'] as String?,
       installmentNumber: rawInstNum is num ? rawInstNum.toInt() : null,
       installmentTotal: rawInstTot is num ? rawInstTot.toInt() : null,

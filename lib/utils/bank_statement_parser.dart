@@ -31,10 +31,12 @@ class ParsedBankTransaction {
 class BankParseResult {
   const BankParseResult({
     required this.sourceLabel,
+    required this.detectedAccountId,
     required this.items,
   });
 
   final String sourceLabel;
+  final String detectedAccountId;
   final List<ParsedBankTransaction> items;
 
   int get duplicateCount => items.where((i) => i.isDuplicate).length;
@@ -78,6 +80,7 @@ class BankStatementParser {
 
     final rawRows = isOfx ? _parseOfx(trimmed) : _parseCsv(trimmed);
     final sourceLabel = _detectBankSource(trimmed, isOfx);
+    final detectedAccountId = _detectAccountId(filename, trimmed);
 
     final items = <ParsedBankTransaction>[];
     for (final raw in rawRows) {
@@ -103,7 +106,24 @@ class BankStatementParser {
     }
 
     items.sort((a, b) => b.date.compareTo(a.date));
-    return BankParseResult(sourceLabel: sourceLabel, items: items);
+    return BankParseResult(
+      sourceLabel: sourceLabel,
+      detectedAccountId: detectedAccountId,
+      items: items,
+    );
+  }
+
+  static String _detectAccountId(String filename, String content) {
+    final probe = '${filename.toLowerCase()} ${content.toLowerCase()}';
+    if (probe.contains('bradesco') || probe.contains('237')) {
+      return 'acc_bradesco';
+    }
+    if (probe.contains('mercado pago') ||
+        probe.contains('mercadopago') ||
+        probe.contains('release_date')) {
+      return 'acc_mp';
+    }
+    return 'acc_inter';
   }
 
   static String _detectBankSource(String content, bool isOfx) {

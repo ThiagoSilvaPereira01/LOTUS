@@ -33,6 +33,7 @@ class ImportStatementSheet extends StatefulWidget {
 class _ImportStatementSheetState extends State<ImportStatementSheet> {
   BankParseResult? _result;
   String? _fileName;
+  String _selectedAccountId = 'acc_inter';
   String? _errorMessage;
   bool _isLoading = false;
   bool _isImporting = false;
@@ -77,6 +78,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
       setState(() {
         _fileName = picked.name;
         _result = parsed;
+        _selectedAccountId = parsed.detectedAccountId;
         _isLoading = false;
       });
     } catch (e) {
@@ -156,7 +158,10 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
     if (result == null) return;
 
     setState(() => _isImporting = true);
-    final imported = await widget.store.importParsedTransactions(result.items);
+    final imported = await widget.store.importParsedTransactions(
+      result.items,
+      accountId: _selectedAccountId,
+    );
     if (!mounted) return;
 
     Navigator.of(context).pop();
@@ -348,6 +353,49 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                           style: TextStyle(fontSize: 12),
                         ),
                       ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // Destination Bank / Account selector
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: <Widget>[
+                      const Text(
+                        'Conta: ',
+                        style: TextStyle(
+                          color: LotusColors.mutedText,
+                          fontSize: 12,
+                        ),
+                      ),
+                      ...widget.store.accounts.map((acc) {
+                        final active = _selectedAccountId == acc.id;
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: ChoiceChip(
+                            label: Text(acc.name),
+                            selected: active,
+                            showCheckmark: false,
+                            selectedColor: LotusColors.elevatedBackground,
+                            backgroundColor: LotusColors.primaryBackground,
+                            side: BorderSide(
+                              color: active ? acc.color : LotusColors.border,
+                            ),
+                            labelStyle: TextStyle(
+                              color: active
+                                  ? LotusColors.primaryText
+                                  : LotusColors.secondaryText,
+                              fontSize: 11.5,
+                              fontWeight:
+                                  active ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                            onSelected: (_) =>
+                                setState(() => _selectedAccountId = acc.id),
+                          ),
+                        );
+                      }),
                     ],
                   ),
                 ),

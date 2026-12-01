@@ -3,13 +3,19 @@ import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/lotus_account.dart';
 import '../models/lotus_category.dart';
+import '../models/lotus_goal.dart';
 import '../models/lotus_transaction.dart';
 
 /// Persistence contract supporting both offline-first local storage
-/// and Firebase Firestore (`users/{uid}/transactions` & `users/{uid}/categories`).
+/// and Firebase Firestore (`users/{uid}/accounts`, `categories`, `transactions`, `goals`).
 abstract class LotusRepository {
   bool get isCloudSynced;
+
+  Future<List<LotusAccount>> loadAccounts();
+  Future<void> saveAccount(LotusAccount account);
+  Future<void> deleteAccount(String accountId);
 
   Future<List<LotusCategory>> loadCategories();
   Future<void> saveCategory(LotusCategory category);
@@ -19,19 +25,58 @@ abstract class LotusRepository {
   Future<void> saveTransaction(LotusTransaction transaction);
   Future<void> deleteTransaction(String transactionId);
   Future<void> clearAllTransactions();
+
+  Future<List<LotusGoal>> loadGoals();
+  Future<void> saveGoal(LotusGoal goal);
+  Future<void> deleteGoal(String goalId);
 }
 
-/// Persists all Lotus data locally in SharedPreferences (100% manual & private).
 class LocalLotusRepository implements LotusRepository {
   LocalLotusRepository(this._prefs);
 
   final SharedPreferences _prefs;
 
+  static const String _accountsKey = 'lotus_accounts_v1';
   static const String _categoriesKey = 'lotus_categories_v1';
   static const String _transactionsKey = 'lotus_transactions_v1';
+  static const String _goalsKey = 'lotus_goals_v1';
 
   @override
   bool get isCloudSynced => false;
+
+  @override
+  Future<List<LotusAccount>> loadAccounts() async {
+    final raw = _prefs.getString(_accountsKey);
+    if (raw == null || raw.isEmpty) return <LotusAccount>[];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => LotusAccount.fromMap(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> _persistAccounts(List<LotusAccount> accounts) async {
+    final encoded = jsonEncode(accounts.map((a) => a.toMap()).toList());
+    await _prefs.setString(_accountsKey, encoded);
+  }
+
+  @override
+  Future<void> saveAccount(LotusAccount account) async {
+    final current = await loadAccounts();
+    final idx = current.indexWhere((a) => a.id == account.id);
+    if (idx >= 0) {
+      current[idx] = account;
+    } else {
+      current.add(account);
+    }
+    await _persistAccounts(current);
+  }
+
+  @override
+  Future<void> deleteAccount(String accountId) async {
+    final current = await loadAccounts();
+    current.removeWhere((a) => a.id == accountId);
+    await _persistAccounts(current);
+  }
 
   @override
   Future<List<LotusCategory>> loadCategories() async {
@@ -107,10 +152,42 @@ class LocalLotusRepository implements LotusRepository {
   Future<void> clearAllTransactions() async {
     await _prefs.remove(_transactionsKey);
   }
+
+  @override
+  Future<List<LotusGoal>> loadGoals() async {
+    final raw = _prefs.getString(_goalsKey);
+    if (raw == null || raw.isEmpty) return <LotusGoal>[];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => LotusGoal.fromMap(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<void> _persistGoals(List<LotusGoal> goals) async {
+    final encoded = jsonEncode(goals.map((g) => g.toMap()).toList());
+    await _prefs.setString(_goalsKey, encoded);
+  }
+
+  @override
+  Future<void> saveGoal(LotusGoal goal) async {
+    final current = await loadGoals();
+    final idx = current.indexWhere((g) => g.id == goal.id);
+    if (idx >= 0) {
+      current[idx] = goal;
+    } else {
+      current.add(goal);
+    }
+    await _persistGoals(current);
+  }
+
+  @override
+  Future<void> deleteGoal(String goalId) async {
+    final current = await loadGoals();
+    current.removeWhere((g) => g.id == goalId);
+    await _persistGoals(current);
+  }
 }
 
-/// Ready-to-connect Firebase Firestore repository matching the subcollection schema:
-/// `users/{uid}/categories` and `users/{uid}/transactions`.
 class FirestoreLotusRepository implements LotusRepository {
   FirestoreLotusRepository({
     required this.uid,
@@ -123,11 +200,38 @@ class FirestoreLotusRepository implements LotusRepository {
   @override
   bool get isCloudSynced => true;
 
+  DocumentReference<Map<String, dynamic>> get _userDoc =>
+      _firestore.collection('users').doc(uid);
+
+  CollectionReference<Map<String, dynamic>> get _accountsCol =>
+      _userDoc.collection('accounts');
+
   CollectionReference<Map<String, dynamic>> get _categoriesCol =>
-      _firestore.collection('users').doc(uid).collection('categories');
+      _userDoc.collection('categories');
 
   CollectionReference<Map<String, dynamic>> get _transactionsCol =>
-      _firestore.collection('users').doc(uid).collection('transactions');
+      _userDoc.collection('transactions');
+
+  CollectionReference<Map<String, dynamic>> get _goalsCol =>
+      _userDoc.collection('goals');
+
+  @override
+  Future<List<LotusAccount>> loadAccounts() async {
+    final snap = await _accountsCol.get();
+    return snap.docs
+        .map((doc) => LotusAccount.fromMap(doc.data(), docId: doc.id))
+        .toList();
+  }
+
+  @override
+  Future<void> saveAccount(LotusAccount account) async {
+    await _accountsCol.doc(account.id).set(account.toMap());
+  }
+
+  @override
+  Future<void> deleteAccount(String accountId) async {
+    await _accountsCol.doc(accountId).delete();
+  }
 
   @override
   Future<List<LotusCategory>> loadCategories() async {
@@ -176,5 +280,23 @@ class FirestoreLotusRepository implements LotusRepository {
       batch.delete(doc.reference);
     }
     await batch.commit();
+  }
+
+  @override
+  Future<List<LotusGoal>> loadGoals() async {
+    final snap = await _goalsCol.get();
+    return snap.docs
+        .map((doc) => LotusGoal.fromMap(doc.data(), docId: doc.id))
+        .toList();
+  }
+
+  @override
+  Future<void> saveGoal(LotusGoal goal) async {
+    await _goalsCol.doc(goal.id).set(goal.toMap());
+  }
+
+  @override
+  Future<void> deleteGoal(String goalId) async {
+    await _goalsCol.doc(goalId).delete();
   }
 }

@@ -157,7 +157,11 @@ void main() {
     expect(find.text('Evolução'), findsOneWidget);
     expect(find.text('Faturas'), findsOneWidget);
 
-    // Switch analytics tabs: Evolução -> Faturas -> Categorias
+    // Switch analytics tabs: Contas -> Evolução -> Faturas -> Categorias
+    await tester.tap(find.text('Contas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saldo por banco / conta'), findsOneWidget);
+
     await tester.tap(find.text('Evolução'));
     await tester.pumpAndSettle();
     expect(find.text('Últimos 6 meses'), findsOneWidget);
@@ -224,10 +228,56 @@ void main() {
     await tester.tap(find.byTooltip('Exportar CSV'));
     await tester.pumpAndSettle();
 
-    // Switch to Limites
+    // Switch to Limites and test Goals (Caixinhas) + 1-tap deposit
     await tester.tap(find.text('Limites'));
     await tester.pumpAndSettle();
     expect(find.text('Orçamento total do mês'), findsOneWidget);
+
+    await tester.tap(find.text('Metas (Caixinhas)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reserva de Emergência'), findsOneWidget);
+    await tester.tap(find.text('+ Aporte').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+R\$ 100'));
+    await tester.pumpAndSettle();
+  });
+
+  test('LotusStore tracks per-bank balances and goal contributions accurately',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+
+    // Seeded banks: Inter, Bradesco, Mercado Pago, Dinheiro
+    expect(store.accounts.length, 4);
+    expect(store.balanceForAccount('acc_inter'), closeTo(3570.20, 0.01));
+    expect(store.balanceForAccount('acc_bradesco'), closeTo(-428.50, 0.01));
+    expect(store.balanceForAccount('acc_mp'), closeTo(660.10, 0.01));
+    expect(
+      store.balanceForAccount('acc_inter') +
+          store.balanceForAccount('acc_bradesco') +
+          store.balanceForAccount('acc_mp') +
+          store.balanceForAccount('acc_cash'),
+      closeTo(store.totalBalance, 0.01),
+    );
+
+    // Goals (Caixinhas) deposit & withdraw
+    final reserva = store.goals.firstWhere((g) => g.id == 'goal_reserva');
+    final before = reserva.currentAmount;
+    await store.contributeToGoal('goal_reserva', 500.0);
+    expect(
+      store.goals.firstWhere((g) => g.id == 'goal_reserva').currentAmount,
+      closeTo(before + 500.0, 0.01),
+    );
+    await store.contributeToGoal('goal_reserva', -200.0);
+    expect(
+      store.goals.firstWhere((g) => g.id == 'goal_reserva').currentAmount,
+      closeTo(before + 300.0, 0.01),
+    );
   });
 
   test('LotusUpdateService compares semantic versions accurately', () {

@@ -17,6 +17,7 @@ class MinimalAnalyticsPanel extends StatefulWidget {
     super.key,
     required this.slices,
     required this.totalExpense,
+    required this.accountSummaries,
     required this.cashflowPoints,
     required this.upcomingBills,
     required this.savingsRate,
@@ -26,6 +27,7 @@ class MinimalAnalyticsPanel extends StatefulWidget {
 
   final List<CategoryChartSlice> slices;
   final double totalExpense;
+  final List<AccountBalanceSummary> accountSummaries;
   final List<MonthlyCashflowPoint> cashflowPoints;
   final List<UpcomingCreditBill> upcomingBills;
   final double savingsRate;
@@ -70,14 +72,19 @@ class _MinimalAnalyticsPanelState extends State<MinimalAnalyticsPanel> {
                         onTap: () => setState(() => _selectedTab = 0),
                       ),
                       _SegmentPill(
-                        label: 'Evolução',
+                        label: 'Contas',
                         selected: _selectedTab == 1,
                         onTap: () => setState(() => _selectedTab = 1),
                       ),
                       _SegmentPill(
-                        label: 'Faturas',
+                        label: 'Evolução',
                         selected: _selectedTab == 2,
                         onTap: () => setState(() => _selectedTab = 2),
+                      ),
+                      _SegmentPill(
+                        label: 'Faturas',
+                        selected: _selectedTab == 3,
+                        onTap: () => setState(() => _selectedTab = 3),
                       ),
                     ],
                   ),
@@ -98,17 +105,23 @@ class _MinimalAnalyticsPanelState extends State<MinimalAnalyticsPanel> {
                     hideBalance: widget.hideBalance,
                   )
                 : _selectedTab == 1
-                    ? _EvolutionLineView(
+                    ? _AccountsView(
                         key: const ValueKey<int>(1),
-                        points: widget.cashflowPoints,
+                        summaries: widget.accountSummaries,
                         hideBalance: widget.hideBalance,
                       )
-                    : _CreditAndSavingsView(
-                        key: const ValueKey<int>(2),
-                        bills: widget.upcomingBills,
-                        savingsRate: widget.savingsRate,
-                        hideBalance: widget.hideBalance,
-                      ),
+                    : _selectedTab == 2
+                        ? _EvolutionLineView(
+                            key: const ValueKey<int>(2),
+                            points: widget.cashflowPoints,
+                            hideBalance: widget.hideBalance,
+                          )
+                        : _CreditAndSavingsView(
+                            key: const ValueKey<int>(3),
+                            bills: widget.upcomingBills,
+                            savingsRate: widget.savingsRate,
+                            hideBalance: widget.hideBalance,
+                          ),
           ),
         ],
       ),
@@ -674,6 +687,127 @@ class _CreditAndSavingsView extends StatelessWidget {
               ),
             );
           }),
+      ],
+    );
+  }
+}
+
+class _AccountsView extends StatelessWidget {
+  const _AccountsView({
+    super.key,
+    required this.summaries,
+    required this.hideBalance,
+  });
+
+  final List<AccountBalanceSummary> summaries;
+  final bool hideBalance;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = summaries.fold<double>(0.0, (s, item) => s + item.balance);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                'Saldo por banco / conta',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: LotusColors.secondaryText,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SplitCurrencyText(
+              value: total,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              hide: hideBalance,
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        ...List<Widget>.generate(summaries.length, (index) {
+          final item = summaries[index];
+          final acc = item.account;
+          final balColor = item.balance < 0
+              ? LotusColors.primary
+              : (item.balance > 0
+                  ? LotusColors.primaryText
+                  : LotusColors.mutedText);
+
+          return Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: acc.color,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '${acc.icon}  ${acc.name}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: LotusColors.primaryText,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          Text(
+                            '${item.transactionCount} lançamento(s)',
+                            style: const TextStyle(
+                              color: LotusColors.mutedText,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      hideBalance
+                          ? 'R\$ ••••'
+                          : LotusFormatters.formatCurrency(item.balance),
+                      style: TextStyle(
+                        color: balColor,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: LotusColors.tabularFigures,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (index != summaries.length - 1)
+                const Divider(
+                  height: 1,
+                  thickness: 0.6,
+                  color: LotusColors.borderSubtle,
+                ),
+            ],
+          );
+        }),
       ],
     );
   }

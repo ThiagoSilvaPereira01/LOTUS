@@ -61,6 +61,7 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
 
   late String _selectedType;
   LotusCategory? _selectedCategory;
+  late String _selectedAccountId;
   late String _selectedPaymentMethod;
   late DateTime _selectedDate;
   late bool _isRecurring;
@@ -85,6 +86,7 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       _descriptionController =
           TextEditingController(text: existing.description);
       _selectedType = existing.type;
+      _selectedAccountId = existing.accountId;
       _selectedPaymentMethod = _paymentMethods.contains(existing.paymentMethod)
           ? existing.paymentMethod
           : 'Pix';
@@ -104,6 +106,9 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       _descriptionController = TextEditingController();
       _selectedType =
           widget.initialType == 'receita' ? 'receita' : 'despesa';
+      _selectedAccountId = widget.store.accounts.isNotEmpty
+          ? widget.store.accounts.first.id
+          : 'acc_inter';
       _selectedPaymentMethod = 'Pix';
       _selectedDate = DateTime.now();
       _isRecurring = false;
@@ -202,6 +207,7 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
         date: _selectedDate,
         paymentMethod: _selectedPaymentMethod,
         isRecurring: _isRecurring,
+        accountId: _selectedAccountId,
       );
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -226,6 +232,7 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       date: _selectedDate,
       paymentMethod: _selectedPaymentMethod,
       isRecurring: count > 1 ? false : _isRecurring,
+      accountId: _selectedAccountId,
       installments: count,
     );
 
@@ -530,6 +537,59 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
                       );
                     },
                   ),
+                ),
+                const SizedBox(height: 16),
+
+                // Account / Bank selector
+                const Text(
+                  'Conta / Banco',
+                  style: TextStyle(
+                    color: LotusColors.secondaryText,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: widget.store.accounts.map((acc) {
+                    final selected = _selectedAccountId == acc.id;
+                    return ChoiceChip(
+                      label: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: acc.color,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(acc.name),
+                        ],
+                      ),
+                      selected: selected,
+                      showCheckmark: false,
+                      selectedColor: LotusColors.elevatedBackground,
+                      backgroundColor: LotusColors.primaryBackground,
+                      side: BorderSide(
+                        color: selected ? acc.color : LotusColors.border,
+                      ),
+                      labelStyle: TextStyle(
+                        color: selected
+                            ? LotusColors.primaryText
+                            : LotusColors.secondaryText,
+                        fontSize: 12,
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                      onSelected: (_) =>
+                          setState(() => _selectedAccountId = acc.id),
+                    );
+                  }).toList(),
                 ),
                 const SizedBox(height: 16),
 

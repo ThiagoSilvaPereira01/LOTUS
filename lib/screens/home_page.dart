@@ -364,6 +364,7 @@ class _HomePageState extends State<HomePage> {
         final analyticsPanel = MinimalAnalyticsPanel(
           slices: slices,
           totalExpense: expense,
+          accountSummaries: store.accountSummaries,
           cashflowPoints: cashflowPoints,
           upcomingBills: upcomingBills,
           savingsRate: savingsRate,
@@ -440,6 +441,7 @@ class _HomePageState extends State<HomePage> {
                   return TransactionTile(
                     transaction: tx,
                     hideBalance: hideBalance,
+                    accountName: store.accountById(tx.accountId).name,
                     grouped: true,
                     showBottomDivider: i != latest.length - 1,
                     onTap: () => AddTransactionBottomSheet.show(

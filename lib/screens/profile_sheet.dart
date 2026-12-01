@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/lotus_biometric_service.dart';
 import '../services/lotus_update_service.dart';
 import '../state/lotus_store.dart';
 import '../theme/lotus_theme.dart';
@@ -47,16 +48,49 @@ class ProfileSheet extends StatefulWidget {
 
 class _ProfileSheetState extends State<ProfileSheet> {
   late final TextEditingController _nameController;
+  late final LotusBiometricService _biometricService;
   String _appVersion = LotusUpdateService.fallbackVersion;
   bool _checkingUpdate = false;
+  bool _biometricSupported = false;
+  bool _biometricEnabled = false;
 
   @override
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.store.userName);
+    _biometricService = LotusBiometricService(prefs: widget.store.prefs);
+    _biometricEnabled = _biometricService.isEnabled;
     LotusUpdateService.getCurrentVersion().then((ver) {
       if (mounted) setState(() => _appVersion = ver);
     });
+    _biometricService.isSupported().then((supported) {
+      if (mounted) setState(() => _biometricSupported = supported);
+    });
+  }
+
+  Future<void> _toggleBiometric(bool value) async {
+    if (!_biometricSupported) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(16, 0, 16, 20),
+          content: Text('Bloqueio por biometria disponível no app Android.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    if (value) {
+      final ok = await _biometricService.authenticate(
+        reason: 'Confirme sua digital ou rosto para ativar o bloqueio do Lotus',
+      );
+      if (!ok || !mounted) return;
+    }
+
+    await _biometricService.setEnabled(value);
+    if (!mounted) return;
+    setState(() => _biometricEnabled = value);
   }
 
   Future<void> _checkUpdates() async {
@@ -216,6 +250,61 @@ class _ProfileSheetState extends State<ProfileSheet> {
                             ),
                           ],
                         ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Biometric Lock Switch (Android fingerprint / face)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: LotusColors.primaryBackground,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: LotusColors.border),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.fingerprint_rounded,
+                        color: LotusColors.primary,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            const Text(
+                              'Bloqueio por biometria',
+                              style: TextStyle(
+                                color: LotusColors.primaryText,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              _biometricSupported
+                                  ? 'Pedir digital ou rosto ao abrir o app'
+                                  : 'Disponível no app Android instalado',
+                              style: const TextStyle(
+                                color: LotusColors.secondaryText,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: _biometricEnabled,
+                        activeTrackColor: LotusColors.primary,
+                        activeThumbColor: LotusColors.primaryText,
+                        inactiveTrackColor: LotusColors.secondaryBackground,
+                        onChanged: _toggleBiometric,
                       ),
                     ],
                   ),

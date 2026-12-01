@@ -13,6 +13,7 @@ class TransactionTile extends StatelessWidget {
     super.key,
     required this.transaction,
     required this.hideBalance,
+    this.accountName,
     this.onTap,
     this.onDelete,
     this.grouped = true,
@@ -21,6 +22,7 @@ class TransactionTile extends StatelessWidget {
 
   final LotusTransaction transaction;
   final bool hideBalance;
+  final String? accountName;
   final VoidCallback? onTap;
   final VoidCallback? onDelete;
   final bool grouped;
@@ -107,7 +109,9 @@ class TransactionTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${transaction.categoryName} · ${transaction.paymentMethod} · ${LotusFormatters.formatShortDate(transaction.date)}',
+                      accountName != null && accountName!.isNotEmpty
+                          ? '${transaction.categoryName} · $accountName · ${transaction.paymentMethod} · ${LotusFormatters.formatShortDate(transaction.date)}'
+                          : '${transaction.categoryName} · ${transaction.paymentMethod} · ${LotusFormatters.formatShortDate(transaction.date)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
