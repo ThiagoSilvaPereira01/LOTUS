@@ -637,6 +637,7 @@ class BankStatementParser {
         candidates: moneyCandidates,
         hasBalanceColumn:
             columnLayout.balanceCol != null || documentHasBalance,
+        isCreditCardBill: isCreditCardBill,
       );
       if (picked == null || picked.absAmount <= 0) continue;
 
@@ -941,6 +942,7 @@ class BankStatementParser {
   static _PdfMoneyCandidate? _selectTransactionAmount({
     required List<_PdfMoneyCandidate> candidates,
     required bool hasBalanceColumn,
+    required bool isCreditCardBill,
   }) {
     if (candidates.isEmpty) return null;
     if (candidates.length == 1) {
@@ -966,15 +968,30 @@ class BankStatementParser {
       return pool[pool.length - 2];
     }
 
-    // 3. If the second-to-last carries an explicit +/-/D/C sign and the last doesn't,
-    // the last is almost certainly a running balance.
     final secondLast = pool[pool.length - 2];
     final last = pool.last;
+
+    // 3. Banco do Brasil / Caixa format: both transaction and balance have D/C suffix
+    // e.g. "120,00 D   880,00 C" -> first is transaction, last is running balance.
+    final dcSuffix = RegExp(r'[DC]$');
+    if (dcSuffix.hasMatch(secondLast.raw.trim()) &&
+        dcSuffix.hasMatch(last.raw.trim())) {
+      return secondLast;
+    }
+
+    // 4. If the second-to-last carries an explicit +/-/D/C sign and the last doesn't,
+    // the last is almost certainly a running balance.
     if (secondLast.explicitSign != null && last.explicitSign == null) {
       return secondLast;
     }
 
-    // 4. Default (e.g. fatura or line where description contained a price): pick last
+    // 5. On checking account statements (not credit card bills), 2 trailing amounts
+    // almost always represent [Valor, Saldo].
+    if (!isCreditCardBill && pool.length == 2) {
+      return secondLast;
+    }
+
+    // 6. Default (e.g. fatura or line where description contained a price): pick last
     return last;
   }
 

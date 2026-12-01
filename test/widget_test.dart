@@ -218,6 +218,11 @@ void main() {
     await tester.tap(find.text('Salvar em 3x'));
     await tester.pumpAndSettle();
 
+    // Switch to Extrato so the newly created 1/3 installment is always visible
+    // (regardless of the day of the month vs seeded transactions on days 5..20)
+    await tester.tap(find.text('Extrato').last);
+    await tester.pumpAndSettle();
+
     // Tap to edit the created 1/3 installment
     await tester.ensureVisible(find.text('Monitor 4K'));
     expect(find.text('1/3'), findsOneWidget);
@@ -225,15 +230,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Editar lançamento'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).last, 'Monitor Ultrawide');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Monitor 4K'),
+      'Monitor Ultrawide',
+    );
     await tester.ensureVisible(find.text('Atualizar lançamento'));
     await tester.tap(find.text('Atualizar lançamento'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Monitor Ultrawide'));
     expect(find.text('Monitor Ultrawide'), findsOneWidget);
 
-    // Switch to Extrato and export CSV
-    await tester.tap(find.text('Extrato').last);
-    await tester.pumpAndSettle();
+    // Export CSV from Extrato
     await tester.tap(find.byTooltip('Exportar CSV'));
     await tester.pumpAndSettle();
 
