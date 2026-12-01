@@ -639,6 +639,131 @@ Extrato de Conta Corrente
           .type,
       'receita',
     );
+
+    // 7. Real 2-column Bradesco Fatura PDF binary (Page 1 summary + Page 2
+    // left Lançamentos table with right sidebar Limites/Fidelidade + Page 3 totals)
+    final faturaPdf = PdfDocument();
+    final fFont = PdfStandardFont(PdfFontFamily.helvetica, 9);
+
+    // Page 1: Summary & payment options (must produce 0 fake transactions)
+    final p1 = faturaPdf.pages.add();
+    p1.graphics.drawString(
+      'Fatura Mensal\nBradesco VISA PLATINUM\nTotal da fatura R\$ 482,63\nVencimento\n10/12/2026\nLimite de compras\nR\$ 8.800,00\nPagamento mínimo\nR\$ 249,45\nResumo da fatura\nSaldo anterior......................... R\$ 2.315,22\n(-) Créditos/Pagamentos..... R\$ 2.315,22\n(+)Compras/Débitos............ R\$ 482,63\n(=)Total.................................... R\$ 482,63',
+      fFont,
+      brush: PdfBrushes.black,
+      bounds: const Rect.fromLTWH(20, 20, 480, 300),
+    );
+
+    // Page 2: Two-column layout (left table x=20..340, right sidebar x=375..540)
+    final p2 = faturaPdf.pages.add();
+    void drawP2(String text, double x, double y, {double width = 160}) {
+      p2.graphics.drawString(
+        text,
+        fFont,
+        brush: PdfBrushes.black,
+        bounds: Rect.fromLTWH(x, y, width, 14),
+      );
+    }
+
+    drawP2('Lançamentos', 20, 20, width: 140);
+    drawP2('Total parcelados para próximas faturas', 375, 20, width: 170);
+    drawP2('Data', 20, 40, width: 40);
+    drawP2('Histórico de Lançamentos', 65, 40, width: 150);
+    drawP2('Cidade', 220, 40, width: 70);
+    drawP2('R\$', 310, 40, width: 40);
+    drawP2('Limites', 375, 40, width: 120);
+
+    drawP2('09/11', 20, 60, width: 40);
+    drawP2('PAGTO ANTECIPADO PIX', 65, 60, width: 150);
+    drawP2('2.315,22 -', 300, 60, width: 55);
+    drawP2('Compras R\$ 8.800,00 R\$ 4.127,46', 375, 60, width: 170);
+
+    drawP2('25/11', 20, 78, width: 40);
+    drawP2('ENCARGOS DE SAQUE', 65, 78, width: 150);
+    drawP2('17,00', 310, 78, width: 45);
+    drawP2('Saque R\$ 3.520,00 R\$ 292,00', 375, 78, width: 170);
+
+    drawP2('22/09', 20, 96, width: 40);
+    drawP2('MP *SAMSUNGELETRONIC03/07', 65, 96, width: 150);
+    drawP2('OSASCO', 220, 96, width: 70);
+    drawP2('357,00', 310, 96, width: 45);
+    drawP2('www.pontoslivelo.com.br 0800 757 8858', 375, 96, width: 170);
+
+    drawP2('05/11', 20, 114, width: 40);
+    drawP2('IFD*iFood', 65, 114, width: 150);
+    drawP2('Osasco', 220, 114, width: 70);
+    drawP2('8,95', 310, 114, width: 45);
+    drawP2('CNPJ 60.746.948/0001-12', 375, 114, width: 170);
+
+    drawP2('10/11', 20, 132, width: 40);
+    drawP2('DL*99 RIDE', 65, 132, width: 150);
+    drawP2('SAO PAULO', 220, 132, width: 70);
+    drawP2('10,70', 310, 132, width: 45);
+
+    // Page 3: Continuation without header + totals footer
+    final p3 = faturaPdf.pages.add();
+    p3.graphics.drawString(
+      'Fatura Mensal\n19/11 EBN*SPOTIFY CURITIBA 12,90\n20/11 DROGA1000 COLOMBO 15,99\n24/11 ASSOCIACAO METROCARD CURITIBA 6,13\nTotal para CLIENTE EXEMPLO 428,67\nTotal da fatura em real 428,67',
+      fFont,
+      brush: PdfBrushes.black,
+      bounds: const Rect.fromLTWH(20, 20, 340, 180),
+    );
+
+    final faturaBytes = Uint8List.fromList(faturaPdf.saveSync());
+    faturaPdf.dispose();
+
+    final faturaParsed = BankStatementParser.parseBytes(
+      filename: 'Bradesco_Fatura.pdf',
+      bytes: faturaBytes,
+      categories: store.categories,
+      existingTransactions: store.transactions,
+    );
+    expect(faturaParsed.sourceLabel, 'Bradesco (PDF)');
+    expect(faturaParsed.detectedAccountId, 'acc_bradesco');
+    expect(faturaParsed.items.length, 7);
+    expect(
+      faturaParsed.items.every(
+        (i) => i.type == 'despesa' && i.paymentMethod == 'Crédito',
+      ),
+      isTrue,
+    );
+    expect(
+      faturaParsed.items.any((i) => i.description.contains('PAGTO ANTECIPADO')),
+      isFalse,
+    );
+    expect(
+      faturaParsed.items
+          .firstWhere((i) => i.description.contains('IFD*iFood'))
+          .suggestedCategory
+          .name,
+      'Alimentação',
+    );
+    expect(
+      faturaParsed.items
+          .firstWhere((i) => i.description.contains('99 RIDE'))
+          .suggestedCategory
+          .name,
+      'Transporte',
+    );
+    expect(
+      faturaParsed.items
+          .firstWhere((i) => i.description.contains('SPOTIFY'))
+          .suggestedCategory
+          .name,
+      'Assinaturas',
+    );
+    expect(
+      faturaParsed.items
+          .firstWhere((i) => i.description.contains('DROGA1000'))
+          .suggestedCategory
+          .name,
+      'Saúde',
+    );
+    final samsung = faturaParsed.items.firstWhere(
+      (i) => i.description.contains('SAMSUNG'),
+    );
+    expect(samsung.amount, closeTo(357.00, 0.001));
+    expect(samsung.date, DateTime(2026, 9, 22, 12));
   });
 
   testWidgets('LotusAuthGate shows Minimal AuthPage and enters Local Mode',

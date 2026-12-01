@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/lotus_category.dart';
@@ -37,12 +38,14 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
   String? _fileName;
   String _selectedAccountId = 'acc_inter';
   String? _errorMessage;
+  String? _diagnosticSample;
   bool _isLoading = false;
   bool _isImporting = false;
 
   Future<void> _pickStatement() async {
     setState(() {
       _errorMessage = null;
+      _diagnosticSample = null;
       _isLoading = true;
     });
 
@@ -83,6 +86,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
         setState(() {
           _isLoading = false;
           _result = null;
+          _diagnosticSample = parsed.diagnosticSample;
           _errorMessage =
               'Não encontramos lançamentos válidos em "${picked.name}". Verifique se é um extrato .PDF, .OFX ou .CSV do banco.';
         });
@@ -383,6 +387,42 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                       fontSize: 12.5,
                     ),
                   ),
+                  if (_diagnosticSample != null &&
+                      _diagnosticSample!.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: _diagnosticSample!),
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              behavior: SnackBarBehavior.floating,
+                              margin: EdgeInsets.fromLTRB(16, 0, 16, 20),
+                              content: Text(
+                                'Trecho do texto lido do PDF copiado!',
+                              ),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: LotusColors.secondaryText,
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.copy_rounded, size: 14),
+                        label: const Text(
+                          'Copiar texto lido do PDF (diagnóstico)',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
                 const SizedBox(height: 14),
                 const _BankTipCard(),
