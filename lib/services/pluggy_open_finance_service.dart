@@ -249,8 +249,17 @@ class PluggyOpenFinanceService {
       if (type == 'CREDIT' || subtype.contains('CREDIT')) {
         final creditData =
             accMap['creditData'] as Map<String, dynamic>? ?? <String, dynamic>{};
-        final creditLimit =
-            (creditData['creditLimit'] as num?)?.toDouble() ?? 3000.0;
+        final rawLimit = (creditData['creditLimit'] as num?)?.toDouble();
+        final rawAvailable =
+            (creditData['availableCreditLimit'] as num?)?.toDouble();
+        final creditLimit = (rawLimit != null && rawLimit > 0)
+            ? rawLimit
+            : (rawAvailable != null
+                ? (rawAvailable + balance.abs())
+                : 3000.0);
+        final usedLimit = (rawAvailable != null && creditLimit >= rawAvailable)
+            ? (creditLimit - rawAvailable)
+            : balance.abs();
         final brand = (creditData['brand'] as String?) ?? 'Mastercard';
         final closeDateRaw = creditData['balanceCloseDate'] as String?;
         final dueDateRaw = creditData['balanceDueDate'] as String?;
@@ -284,7 +293,7 @@ class PluggyOpenFinanceService {
                   : 'acc_main'),
           externalAccountId: extAccId,
           externalItemId: itemId,
-          externalUsedLimit: balance.abs(),
+          externalUsedLimit: usedLimit,
           lastSyncedAt: DateTime.now(),
         );
         syncedCards.add(card);

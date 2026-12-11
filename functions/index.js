@@ -154,6 +154,7 @@ exports.pluggySync = onRequest(
       const items = [];
       const accounts = [];
       const transactions = [];
+      const bills = [];
       const warnings = [];
 
       for (const itemId of itemIds) {
@@ -166,7 +167,15 @@ exports.pluggySync = onRequest(
             id: itemJson.id || itemId,
             institutionName: itemJson.connector?.name || 'Banco Open Finance',
             status: itemJson.status || 'UPDATED',
+            executionStatus: itemJson.executionStatus || null,
+            products: itemJson.connector?.products || [],
             lastUpdatedAt: itemJson.lastUpdatedAt || null,
+          });
+          console.log('[pluggySync] item', {
+            itemId,
+            bank: itemJson.connector?.name,
+            status: itemJson.status,
+            executionStatus: itemJson.executionStatus,
           });
         } else {
           warnings.push(`Falha ao ler item ${itemId} (HTTP ${itemRes.status})`);
@@ -187,8 +196,39 @@ exports.pluggySync = onRequest(
         const institutionName =
           items.find((i) => i.id === itemId)?.institutionName || 'Banco';
 
+        console.log(
+          '[pluggySync] accounts',
+          itemAccounts.map((a) => ({
+            id: a.id,
+            type: a.type,
+            subtype: a.subtype,
+            name: a.name,
+            hasCreditData: Boolean(a.creditData),
+          }))
+        );
+
         for (const acc of itemAccounts) {
           accounts.push({ ...acc, itemId, institutionName });
+
+          // Fetch structured credit card bills if this is a credit account
+          const accType = String(acc.type || '').toUpperCase();
+          const accSub = String(acc.subtype || '').toUpperCase();
+          if (accType === 'CREDIT' || accSub.includes('CREDIT')) {
+            try {
+              const billRes = await fetch(
+                `${PLUGGY_BASE}/bills?accountId=${encodeURIComponent(acc.id)}&pageSize=12`,
+                { headers }
+              );
+              if (billRes.ok) {
+                const billData = await billRes.json();
+                for (const b of billData.results || []) {
+                  bills.push({ ...b, pluggyAccountId: acc.id, itemId });
+                }
+              }
+            } catch (e) {
+              warnings.push(`Aviso ao buscar faturas: ${e.message}`);
+            }
+          }
 
           let txRes = await fetch(
             `${PLUGGY_BASE}/v2/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100`,
@@ -222,7 +262,22 @@ exports.pluggySync = onRequest(
         { merge: true }
       );
 
-      return res.status(200).json({ items, accounts, transactions, warnings });
+      console.log('[pluggySync] summary', {
+        uid,
+        itemsCount: items.length,
+        accountsCount: accounts.length,
+        creditAccountsCount: accounts.filter(
+          (a) =>
+            String(a.type || '').toUpperCase() === 'CREDIT' ||
+            String(a.subtype || '').toUpperCase().includes('CREDIT')
+        ).length,
+        billsCount: bills.length,
+        txCount: transactions.length,
+      });
+
+      return res
+        .status(200)
+        .json({ items, accounts, bills, transactions, warnings });
     } catch (err) {
       return res
         .status(err.status || 500)
@@ -248,6 +303,8 @@ exports.pluggyWebhook = onRequest(
       const itemId = payload.itemId || payload.data?.id || null;
       const clientUserId =
         payload.clientUserId || payload.data?.clientUserId || null;
+
+      console.log('[pluggyWebhook]', { event, itemId, hasClientUserId: Boolean(clientUserId) });
 
       if (clientUserId && itemId) {
         const cfgRef = db
