@@ -49,13 +49,65 @@ class PluggyItemInfo {
     required this.id,
     required this.institutionName,
     required this.status,
+    this.connectorName,
+    this.executionStatus,
+    this.errorMessage,
+    this.accountCount = 0,
+    this.cardCount = 0,
     this.lastUpdatedAt,
   });
 
   final String id;
   final String institutionName;
+  final String? connectorName;
   final String status;
+  final String? executionStatus;
+  final String? errorMessage;
+  final int accountCount;
+  final int cardCount;
   final DateTime? lastUpdatedAt;
+
+  bool get needsAttention {
+    final s = status.toUpperCase();
+    return s == 'LOGIN_ERROR' ||
+        s == 'WAITING_USER_INPUT' ||
+        s == 'OUTDATED';
+  }
+
+  bool get isUpdating {
+    final s = status.toUpperCase();
+    return s == 'UPDATING' || s == 'LOGIN_IN_PROGRESS';
+  }
+
+  Map<String, dynamic> toMap() {
+    return <String, dynamic>{
+      'id': id,
+      'institutionName': institutionName,
+      'connectorName': connectorName,
+      'status': status,
+      'executionStatus': executionStatus,
+      'errorMessage': errorMessage,
+      'accountCount': accountCount,
+      'cardCount': cardCount,
+      'lastUpdatedAt': lastUpdatedAt?.toIso8601String(),
+    };
+  }
+
+  factory PluggyItemInfo.fromMap(Map<String, dynamic> map) {
+    final updatedRaw = map['lastUpdatedAt'] as String?;
+    return PluggyItemInfo(
+      id: (map['id'] as String?) ?? '',
+      institutionName: (map['institutionName'] as String?) ?? 'Banco',
+      connectorName: map['connectorName'] as String?,
+      status: (map['status'] as String?) ?? 'UPDATED',
+      executionStatus: map['executionStatus'] as String?,
+      errorMessage: map['errorMessage'] as String?,
+      accountCount: (map['accountCount'] as num?)?.toInt() ?? 0,
+      cardCount: (map['cardCount'] as num?)?.toInt() ?? 0,
+      lastUpdatedAt:
+          updatedRaw != null ? DateTime.tryParse(updatedRaw) : null,
+    );
+  }
 }
 
 class PluggySyncedPayload {
@@ -66,6 +118,8 @@ class PluggySyncedPayload {
     required this.items,
     required this.skippedDuplicates,
     required this.warnings,
+    this.diagnostics = const <String, dynamic>{},
+    this.investmentsTotal = 0.0,
   });
 
   final List<LotusAccount> accounts;
@@ -74,6 +128,8 @@ class PluggySyncedPayload {
   final List<PluggyItemInfo> items;
   final int skippedDuplicates;
   final List<String> warnings;
+  final Map<String, dynamic> diagnostics;
+  final double investmentsTotal;
 }
 
 class OpenFinanceSyncResult {
@@ -83,6 +139,9 @@ class OpenFinanceSyncResult {
     required this.transactionsImported,
     required this.skippedDuplicates,
     required this.warnings,
+    this.items = const <PluggyItemInfo>[],
+    this.diagnostics = const <String, dynamic>{},
+    this.investmentsTotal = 0.0,
   });
 
   final int accountsSynced;
@@ -90,12 +149,17 @@ class OpenFinanceSyncResult {
   final int transactionsImported;
   final int skippedDuplicates;
   final List<String> warnings;
+  final List<PluggyItemInfo> items;
+  final Map<String, dynamic> diagnostics;
+  final double investmentsTotal;
 }
 
 /// Official REST client for Pluggy / Meu Pluggy Open Finance Brasil (`https://api.pluggy.ai`).
 ///
-/// Meu Pluggy (`https://meu.pluggy.ai`) provides free, non-expiring personal
-/// Open Finance access to your own Brazilian bank accounts and credit cards.
+/// Supports both:
+/// 1. Secure Firebase Cloud Functions backend (`pluggyConnectToken`, `pluggySync`,
+///    `pluggyDisconnectItem`, `pluggyWebhook`) with zero secrets on device.
+/// 2. Direct local Meu Pluggy credentials fallback.
 class PluggyOpenFinanceService {
   PluggyOpenFinanceService({
     required this.prefs,
@@ -115,6 +179,8 @@ class PluggyOpenFinanceService {
   static const String _itemIdsKey = 'lotus_pluggy_item_ids';
   static const String _lastSyncKey = 'lotus_pluggy_last_sync';
   static const String _backendUrlKey = 'lotus_pluggy_backend_url';
+  static const String _cachedItemsKey = 'lotus_pluggy_cached_items_v2';
+  static const String _lastDiagKey = 'lotus_pluggy_last_diagnostics_v2';
 
   String? _cachedApiKey;
   DateTime? _cachedApiKeyExpiry;
@@ -129,9 +195,51 @@ class PluggyOpenFinanceService {
     await prefs.setString(_backendUrlKey, url.trim());
   }
 
+  List<PluggyItemInfo> loadCachedItems() {
+    final raw = prefs.getString(_cachedItemsKey);
+    if (raw == null || raw.isEmpty) return <PluggyItemInfo>[];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map>()
+          .map((m) => PluggyItemInfo.fromMap(Map<String, dynamic>.from(m)))
+          .where((i) => i.id.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return <PluggyItemInfo>[];
+    }
+  }
+
+  Future<void> saveCachedItems(List<PluggyItemInfo> items) async {
+    await prefs.setString(
+      _cachedItemsKey,
+      jsonEncode(items.map((i) => i.toMap()).toList()),
+    );
+  }
+
+  Map<String, dynamic> loadLastDiagnostics() {
+    final raw = prefs.getString(_lastDiagKey);
+    if (raw == null || raw.isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
+  Future<void> saveLastDiagnostics(Map<String, dynamic> diagnostics) async {
+    await prefs.setString(_lastDiagKey, jsonEncode(diagnostics));
+  }
+
   /// Requests a short-lived Pluggy Connect Token from the Firebase Cloud Functions
   /// backend (keeping Client ID and Client Secret 100% off the device).
-  Future<String> createConnectTokenViaBackend({String? itemId}) async {
+  /// Pass [itemId] to reconnect/update an existing bank, or leave null to add a new bank.
+  Future<String> createConnectTokenViaBackend({
+    String? itemId,
+    String? oauthRedirectUri,
+  }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
       throw Exception(
@@ -151,7 +259,10 @@ class PluggyOpenFinanceService {
       },
       body: jsonEncode(<String, dynamic>{
         'webhookUrl': '$base/pluggyWebhook',
+        'avoidDuplicates': false,
         if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+        if (oauthRedirectUri != null && oauthRedirectUri.isNotEmpty)
+          'oauthRedirectUri': oauthRedirectUri,
       }),
     );
 
@@ -169,15 +280,56 @@ class PluggyOpenFinanceService {
     return token;
   }
 
-  /// Pulls accounts, credit cards, and transactions through the Firebase Cloud
-  /// Functions backend (`POST /pluggySync`), keeping Pluggy credentials server-side.
+  /// Disconnects a specific Open Finance bank item via Firebase Cloud Functions.
+  Future<void> disconnectItemViaBackend(
+    String itemId, {
+    bool purgeData = true,
+    bool deleteInPluggy = false,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw Exception(
+        'Entre na sua conta Lotus (Firebase) para desconectar bancos.',
+      );
+    }
+    final idToken = await user.getIdToken();
+    final base = backendBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$base/pluggyDisconnectItem');
+
+    final res = await _client.post(
+      uri,
+      headers: <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': 'Bearer $idToken',
+      },
+      body: jsonEncode(<String, dynamic>{
+        'itemId': itemId,
+        'purgeData': purgeData,
+        'deleteInPluggy': deleteInPluggy,
+      }),
+    );
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception(
+        'Falha ao desconectar banco (HTTP ${res.statusCode}): ${res.body}',
+      );
+    }
+
+    final remaining =
+        loadCachedItems().where((item) => item.id != itemId).toList();
+    await saveCachedItems(remaining);
+  }
+
+  /// Pulls accounts, credit cards, official bills, investments, and transactions
+  /// through the Firebase Cloud Functions backend (`POST /pluggySync`).
   Future<PluggySyncedPayload> fetchAllViaBackend({
     required List<LotusAccount> existingAccounts,
     required List<LotusCreditCard> existingCards,
     required List<LotusTransaction> existingTransactions,
     required List<LotusCategory> categories,
     String? newItemId,
-    int daysBack = 90,
+    int daysBack = 180,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
@@ -209,152 +361,325 @@ class PluggyOpenFinanceService {
     }
 
     final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final payload = parseBackendSyncResponse(
+      body: body,
+      existingAccounts: existingAccounts,
+      existingCards: existingCards,
+      categories: categories,
+    );
+
+    await saveCachedItems(payload.items);
+    await saveLastDiagnostics(payload.diagnostics);
+    return payload;
+  }
+
+  /// Pure parser for the `/pluggySync` response payload (exposed for unit tests).
+  PluggySyncedPayload parseBackendSyncResponse({
+    required Map<String, dynamic> body,
+    required List<LotusAccount> existingAccounts,
+    required List<LotusCreditCard> existingCards,
+    required List<LotusCategory> categories,
+  }) {
     final rawItems = (body['items'] as List<dynamic>?) ?? <dynamic>[];
     final rawAccounts = (body['accounts'] as List<dynamic>?) ?? <dynamic>[];
     final rawBills = (body['bills'] as List<dynamic>?) ?? <dynamic>[];
     final rawTxs = (body['transactions'] as List<dynamic>?) ?? <dynamic>[];
+    final rawInvestments =
+        (body['investments'] as List<dynamic>?) ?? <dynamic>[];
     final warnings = ((body['warnings'] as List<dynamic>?) ?? <dynamic>[])
         .map((e) => e.toString())
         .toList();
+    final diagnostics = body['diagnostics'] is Map
+        ? Map<String, dynamic>.from(body['diagnostics'] as Map)
+        : <String, dynamic>{};
 
-    // Map official Pluggy billId -> invoice month ("YYYY-MM") & paid status
-    final billMonthByBillId = <String, String>{};
-    final paidBillIds = <String>{};
-    final now = DateTime.now();
-    final startOfCurrentMonth = DateTime(now.year, now.month, 1);
-
-    for (final entry in rawBills) {
-      if (entry is! Map) continue;
-      final b = Map<String, dynamic>.from(entry);
-      final bid = b['id'] as String? ?? '';
-      final dueRaw = b['dueDate'] as String?;
-      final due = dueRaw != null ? DateTime.tryParse(dueRaw) : null;
-      final payments = b['payments'];
-      final hasPayments = payments is List && payments.isNotEmpty;
-      if (bid.isNotEmpty && due != null) {
-        final billMonthDate = DateTime(due.year, due.month, 1);
-        billMonthByBillId[bid] = LotusCreditCard.billMonthKey(billMonthDate);
-        if (hasPayments || billMonthDate.isBefore(startOfCurrentMonth)) {
-          paidBillIds.add(bid);
-        }
+    var investmentsTotal = 0.0;
+    final investmentsByItem = <String, double>{};
+    for (final invEntry in rawInvestments) {
+      if (invEntry is! Map) continue;
+      final inv = Map<String, dynamic>.from(invEntry);
+      final bal = (inv['balance'] as num?)?.toDouble() ?? 0.0;
+      final itemId = inv['itemId'] as String? ?? '';
+      investmentsTotal += bal;
+      if (itemId.isNotEmpty) {
+        investmentsByItem[itemId] = (investmentsByItem[itemId] ?? 0.0) + bal;
       }
     }
 
-    final itemsInfo = rawItems.map((entry) {
-      final m = Map<String, dynamic>.from(entry as Map);
-      return PluggyItemInfo(
-        id: (m['id'] as String?) ?? '',
-        institutionName: (m['institutionName'] as String?) ?? 'Banco',
-        status: (m['status'] as String?) ?? 'UPDATED',
-        lastUpdatedAt: m['lastUpdatedAt'] is String
-            ? DateTime.tryParse(m['lastUpdatedAt'] as String)
-            : null,
-      );
-    }).toList();
+    // Parse all official Pluggy bills grouped by credit card accountId
+    final billsByExtAccountId =
+        <String, Map<String, LotusOfficialBillSnapshot>>{};
+    final billMonthByBillId = <String, String>{};
+    final paidBillIds = <String>{};
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    // Group raw bills per account to determine latest due date accurately
+    final rawBillsByAcc = <String, List<Map<String, dynamic>>>{};
+    for (final entry in rawBills) {
+      if (entry is! Map) continue;
+      final b = Map<String, dynamic>.from(entry);
+      final accId = b['pluggyAccountId'] as String? ?? '';
+      rawBillsByAcc.putIfAbsent(accId, () => <Map<String, dynamic>>[]).add(b);
+    }
+
+    for (final mapEntry in rawBillsByAcc.entries) {
+      final accId = mapEntry.key;
+      final list = mapEntry.value;
+      final snapshots = <String, LotusOfficialBillSnapshot>{};
+
+      for (final b in list) {
+        final bid = b['id'] as String? ?? '';
+        final dueRaw = b['dueDate'] as String?;
+        final closeRaw = b['billClosingDate'] as String?;
+        final due = dueRaw != null ? DateTime.tryParse(dueRaw) : null;
+        final close = closeRaw != null ? DateTime.tryParse(closeRaw) : null;
+        if (bid.isEmpty || due == null) continue;
+
+        final totalAmount = (b['totalAmount'] as num?)?.toDouble() ?? 0.0;
+        final minPayment = (b['minimumPaymentAmount'] as num?)?.toDouble();
+        final payments = b['payments'];
+        final hasPayments = payments is List && payments.isNotEmpty;
+
+        final billMonthDate = DateTime(due.year, due.month, 1);
+        final billMonthKey = LotusCreditCard.billMonthKey(billMonthDate);
+        billMonthByBillId[bid] = billMonthKey;
+
+        // A bill is paid if Pluggy reports payments, total <= 0, or its dueDate
+        // already passed strictly before today AND it's from an earlier month.
+        final isPastDueMonth =
+            billMonthDate.isBefore(DateTime(now.year, now.month, 1)) &&
+                due.isBefore(today);
+        final isPaid = hasPayments || totalAmount <= 0 || isPastDueMonth;
+        if (isPaid) {
+          paidBillIds.add(bid);
+        }
+
+        final snapshot = LotusOfficialBillSnapshot(
+          billId: bid,
+          billMonth: billMonthKey,
+          totalAmount: totalAmount.abs(),
+          dueDate: due,
+          closingDate: close,
+          minimumPayment: minPayment,
+          isPaid: isPaid,
+        );
+        snapshots[billMonthKey] = snapshot;
+      }
+
+      if (accId.isNotEmpty && snapshots.isNotEmpty) {
+        billsByExtAccountId[accId] = snapshots;
+      }
+    }
+
+    final itemsInfo = rawItems
+        .whereType<Map>()
+        .map((entry) => PluggyItemInfo.fromMap(Map<String, dynamic>.from(entry)))
+        .toList();
 
     final syncedAccounts = <LotusAccount>[];
     final syncedCards = <LotusCreditCard>[];
     final cardByExtId = <String, LotusCreditCard>{};
     final accountByExtId = <String, LotusAccount>{};
+    final checkingByItemId = <String, String>{};
+    final checkingByInstitution = <String, String>{};
     final seenExtAccIds = <String>{};
 
+    // Split raw accounts: process BANK accounts first so credit cards can link
+    // to the real checking account of the same bank/item!
+    final bankEntries = <Map<String, dynamic>>[];
+    final creditEntries = <Map<String, dynamic>>[];
     for (final entry in rawAccounts) {
-      final accMap = Map<String, dynamic>.from(entry as Map);
+      if (entry is! Map) continue;
+      final accMap = Map<String, dynamic>.from(entry);
       final extAccId = accMap['id'] as String? ?? '';
       if (extAccId.isNotEmpty && !seenExtAccIds.add(extAccId)) continue;
-      final itemId = accMap['itemId'] as String? ?? '';
-      final institution =
-          (accMap['institutionName'] as String?) ?? 'Banco Open Finance';
       final type = (accMap['type'] as String? ?? 'BANK').toUpperCase();
       final subtype = (accMap['subtype'] as String? ?? '').toUpperCase();
-      final name = (accMap['name'] as String? ?? institution).trim();
+      if (type == 'CREDIT' || subtype.contains('CREDIT')) {
+        creditEntries.add(accMap);
+      } else {
+        bankEntries.add(accMap);
+      }
+    }
+
+    final appliedInvestmentItems = <String>{};
+
+    // Pass A: Bank accounts
+    for (final accMap in bankEntries) {
+      final extAccId = accMap['id'] as String? ?? '';
+      final itemId = accMap['itemId'] as String? ?? '';
+      final rawInstitution =
+          (accMap['institutionName'] as String?) ?? 'Banco Open Finance';
+      final rawName = (accMap['name'] as String? ?? rawInstitution).trim();
+      final institution = _resolveInstitutionName(
+        rawInstitution: rawInstitution,
+        accountName: rawName,
+      );
+      final type = (accMap['type'] as String? ?? 'BANK').toUpperCase();
+      final subtype = (accMap['subtype'] as String? ?? '').toUpperCase();
+      final balance = (accMap['balance'] as num?)?.toDouble() ?? 0.0;
+      final bankColor = _brandColorForInstitution(institution);
+
+      final matchedAcc = existingAccounts.cast<LotusAccount?>().firstWhere(
+            (a) => a != null && a.externalId == extAccId,
+            orElse: () => null,
+          );
+      final accTypeKey = subtype.contains('SAVINGS')
+          ? 'savings'
+          : (type == 'INVESTMENT' ? 'investment' : 'checking');
+      final prettyName = _formatBankAccountName(
+        rawName: rawName,
+        institution: institution,
+        accountType: accTypeKey,
+      );
+
+      double? linkedInvBalance;
+      final itemInv = (accMap['itemInvestmentBalance'] as num?)?.toDouble() ??
+          investmentsByItem[itemId] ??
+          0.0;
+      if (accTypeKey == 'checking' &&
+          itemInv > 0 &&
+          appliedInvestmentItems.add(itemId)) {
+        linkedInvBalance = itemInv;
+      }
+
+      final account = LotusAccount(
+        id: matchedAcc?.id ?? 'acc_of_$extAccId',
+        name: prettyName,
+        icon: matchedAcc?.icon ?? (accTypeKey == 'savings' ? '🐷' : '🏦'),
+        color: matchedAcc?.color ?? bankColor,
+        initialBalance: matchedAcc?.initialBalance ?? balance,
+        accountType: accTypeKey,
+        institution: institution,
+        includeInTotal: matchedAcc?.includeInTotal ?? true,
+        externalId: extAccId,
+        externalItemId: itemId,
+        externalBalance: balance,
+        linkedInvestmentBalance: linkedInvBalance,
+        lastSyncedAt: DateTime.now(),
+      );
+      syncedAccounts.add(account);
+      accountByExtId[extAccId] = account;
+
+      if (accTypeKey == 'checking') {
+        checkingByItemId.putIfAbsent(itemId, () => account.id);
+        checkingByInstitution.putIfAbsent(
+          _normalizeForMatch(institution),
+          () => account.id,
+        );
+      } else {
+        checkingByItemId.putIfAbsent(itemId, () => account.id);
+      }
+    }
+
+    // Pass B: Credit cards
+    for (final accMap in creditEntries) {
+      final extAccId = accMap['id'] as String? ?? '';
+      final itemId = accMap['itemId'] as String? ?? '';
+      final rawInstitution =
+          (accMap['institutionName'] as String?) ?? 'Banco Open Finance';
+      final rawName = (accMap['name'] as String? ?? rawInstitution).trim();
+      final institution = _resolveInstitutionName(
+        rawInstitution: rawInstitution,
+        accountName: rawName,
+      );
       final balance = (accMap['balance'] as num?)?.toDouble() ?? 0.0;
       final number = (accMap['number'] as String? ?? '').trim();
       final bankColor = _brandColorForInstitution(institution);
 
-      if (type == 'CREDIT' || subtype.contains('CREDIT')) {
-        final creditData =
-            accMap['creditData'] as Map<String, dynamic>? ?? <String, dynamic>{};
-        final rawLimit = (creditData['creditLimit'] as num?)?.toDouble();
-        final rawAvailable =
-            (creditData['availableCreditLimit'] as num?)?.toDouble();
-        final creditLimit = (rawLimit != null && rawLimit > 0)
-            ? rawLimit
-            : (rawAvailable != null
-                ? (rawAvailable + balance.abs())
-                : 3000.0);
-        final usedLimit = (rawAvailable != null && creditLimit >= rawAvailable)
-            ? (creditLimit - rawAvailable)
-            : balance.abs();
-        final brand = (creditData['brand'] as String?) ?? 'Mastercard';
-        final closeDateRaw = creditData['balanceCloseDate'] as String?;
-        final dueDateRaw = creditData['balanceDueDate'] as String?;
-        final closeDate =
-            closeDateRaw != null ? DateTime.tryParse(closeDateRaw) : null;
-        final dueDate =
-            dueDateRaw != null ? DateTime.tryParse(dueDateRaw) : null;
+      final creditData =
+          accMap['creditData'] as Map<String, dynamic>? ?? <String, dynamic>{};
+      final rawLimit = (creditData['creditLimit'] as num?)?.toDouble();
+      final rawAvailable =
+          (creditData['availableCreditLimit'] as num?)?.toDouble();
+      final officialBills =
+          billsByExtAccountId[extAccId] ?? <String, LotusOfficialBillSnapshot>{};
 
-        final matchedCard = existingCards.cast<LotusCreditCard?>().firstWhere(
-              (c) => c != null && c.externalAccountId == extAccId,
-              orElse: () => null,
-            );
-        final digits = number.length >= 4
-            ? number.substring(number.length - 4)
-            : number;
-
-        final card = LotusCreditCard(
-          id: matchedCard?.id ?? 'card_of_$extAccId',
-          name: name.isNotEmpty ? name : 'Cartão $institution',
-          bankName: institution,
-          color: matchedCard?.color ?? bankColor,
-          creditLimit: creditLimit > 0 ? creditLimit : 3000.0,
-          closingDay:
-              (closeDate?.day ?? matchedCard?.closingDay ?? 25).clamp(1, 28),
-          dueDay: (dueDate?.day ?? matchedCard?.dueDay ?? 5).clamp(1, 28),
-          lastFourDigits: digits,
-          brand: _normalizeBrand(brand),
-          linkedAccountId: matchedCard?.linkedAccountId ??
-              (existingAccounts.isNotEmpty
-                  ? existingAccounts.first.id
-                  : 'acc_main'),
-          externalAccountId: extAccId,
-          externalItemId: itemId,
-          externalUsedLimit: usedLimit,
-          lastSyncedAt: DateTime.now(),
-        );
-        syncedCards.add(card);
-        cardByExtId[extAccId] = card;
-      } else {
-        final matchedAcc = existingAccounts.cast<LotusAccount?>().firstWhere(
-              (a) => a != null && a.externalId == extAccId,
-              orElse: () => null,
-            );
-        final accTypeKey = subtype.contains('SAVINGS')
-            ? 'savings'
-            : (type == 'INVESTMENT' ? 'investment' : 'checking');
-        final prettyName = _formatBankAccountName(
-          rawName: name,
-          institution: institution,
-          accountType: accTypeKey,
-        );
-        final account = LotusAccount(
-          id: matchedAcc?.id ?? 'acc_of_$extAccId',
-          name: prettyName,
-          icon:
-              matchedAcc?.icon ?? (accTypeKey == 'savings' ? '🐷' : '🏦'),
-          color: matchedAcc?.color ?? bankColor,
-          initialBalance: matchedAcc?.initialBalance ?? balance,
-          accountType: accTypeKey,
-          institution: institution,
-          includeInTotal: matchedAcc?.includeInTotal ?? true,
-          externalId: extAccId,
-          externalItemId: itemId,
-          externalBalance: balance,
-          lastSyncedAt: DateTime.now(),
-        );
-        syncedAccounts.add(account);
-        accountByExtId[extAccId] = account;
+      // Derive latest bill dates if creditData omits balanceCloseDate/balanceDueDate
+      LotusOfficialBillSnapshot? latestBill;
+      if (officialBills.isNotEmpty) {
+        final sorted = officialBills.values.toList()
+          ..sort((a, b) => b.dueDate.compareTo(a.dueDate));
+        latestBill = sorted.first;
       }
+
+      final creditLimit = (rawLimit != null && rawLimit > 0)
+          ? rawLimit
+          : (rawAvailable != null && rawAvailable > 0
+              ? (rawAvailable + balance.abs())
+              : 3000.0);
+
+      // Compute usedLimit accurately:
+      // Prefer (creditLimit - availableCreditLimit), then positive balance,
+      // otherwise leave null so LotusStore calculates dynamically from unpaid bills!
+      double? usedLimit;
+      if (rawLimit != null &&
+          rawLimit > 0 &&
+          rawAvailable != null &&
+          rawLimit >= rawAvailable) {
+        usedLimit = (rawLimit - rawAvailable).clamp(0.0, double.infinity);
+      } else if (balance.abs() > 0) {
+        usedLimit = balance.abs();
+      } else {
+        usedLimit = null;
+      }
+
+      final brand = (creditData['brand'] as String?) ??
+          _inferBrandFromName(rawName) ??
+          'Mastercard';
+      final closeDateRaw = creditData['balanceCloseDate'] as String?;
+      final dueDateRaw = creditData['balanceDueDate'] as String?;
+      final closeDate = (closeDateRaw != null
+              ? DateTime.tryParse(closeDateRaw)
+              : null) ??
+          latestBill?.closingDate;
+      final dueDate =
+          (dueDateRaw != null ? DateTime.tryParse(dueDateRaw) : null) ??
+              latestBill?.dueDate;
+
+      final matchedCard = existingCards.cast<LotusCreditCard?>().firstWhere(
+            (c) => c != null && c.externalAccountId == extAccId,
+            orElse: () => null,
+          );
+      final digits = number.length >= 4
+          ? number.substring(number.length - 4)
+          : number;
+
+      final linkedAccId = checkingByInstitution[_normalizeForMatch(institution)] ??
+          checkingByItemId[itemId] ??
+          matchedCard?.linkedAccountId ??
+          (existingAccounts.isNotEmpty ? existingAccounts.first.id : 'acc_main');
+
+      final displayName = rawName.isNotEmpty
+          ? (institution != 'Banco Open Finance' &&
+                  !_normalizeForMatch(rawName)
+                      .contains(_normalizeForMatch(institution)) &&
+                  !_normalizeForMatch(institution).contains('meupluggy')
+              ? '$institution $rawName'
+              : rawName)
+          : 'Cartão $institution';
+
+      final card = LotusCreditCard(
+        id: matchedCard?.id ?? 'card_of_$extAccId',
+        name: displayName,
+        bankName: institution,
+        color: bankColor,
+        creditLimit: creditLimit > 0 ? creditLimit : 3000.0,
+        closingDay:
+            (closeDate?.day ?? matchedCard?.closingDay ?? 25).clamp(1, 28),
+        dueDay: (dueDate?.day ?? matchedCard?.dueDay ?? 5).clamp(1, 28),
+        lastFourDigits: digits,
+        brand: _normalizeBrand(brand),
+        linkedAccountId: linkedAccId,
+        externalAccountId: extAccId,
+        externalItemId: itemId,
+        externalUsedLimit: usedLimit,
+        lastSyncedAt: DateTime.now(),
+        officialBills: officialBills,
+      );
+      syncedCards.add(card);
+      cardByExtId[extAccId] = card;
     }
 
     final newTransactions = <LotusTransaction>[];
@@ -363,7 +688,8 @@ class PluggyOpenFinanceService {
     var skippedDuplicates = 0;
 
     for (final entry in rawTxs) {
-      final rawTx = Map<String, dynamic>.from(entry as Map);
+      if (entry is! Map) continue;
+      final rawTx = Map<String, dynamic>.from(entry);
       final extTxId = rawTx['id'] as String? ?? '';
       if (extTxId.isNotEmpty && !seenExtTxIds.add(extTxId)) {
         skippedDuplicates++;
@@ -397,6 +723,8 @@ class PluggyOpenFinanceService {
       items: itemsInfo,
       skippedDuplicates: skippedDuplicates,
       warnings: warnings,
+      diagnostics: diagnostics,
+      investmentsTotal: investmentsTotal,
     );
   }
 
@@ -493,7 +821,8 @@ class PluggyOpenFinanceService {
       'Accept': 'application/json',
     };
 
-    var res = await _client.get(Uri.parse('$baseUrl/v2/items'), headers: headers);
+    var res =
+        await _client.get(Uri.parse('$baseUrl/v2/items'), headers: headers);
     if (res.statusCode == 404 || res.statusCode == 405) {
       res = await _client.get(Uri.parse('$baseUrl/items'), headers: headers);
     }
@@ -523,6 +852,7 @@ class PluggyOpenFinanceService {
         PluggyItemInfo(
           id: id,
           institutionName: name,
+          connectorName: name,
           status: status,
           lastUpdatedAt:
               updatedRaw != null ? DateTime.tryParse(updatedRaw) : null,
@@ -556,21 +886,22 @@ class PluggyOpenFinanceService {
     return PluggyItemInfo(
       id: (map['id'] as String?) ?? itemId,
       institutionName: name,
+      connectorName: name,
       status: status,
       lastUpdatedAt:
           updatedRaw != null ? DateTime.tryParse(updatedRaw) : null,
     );
   }
 
-  /// Pulls all accounts, credit cards, bills, and recent transactions for
-  /// every configured Pluggy Item ID.
+  /// Pulls all accounts, credit cards, official bills, and recent transactions
+  /// directly from Pluggy API using local Client ID / Client Secret.
   Future<PluggySyncedPayload> fetchAll({
     required OpenFinanceConfig config,
     required List<LotusAccount> existingAccounts,
     required List<LotusCreditCard> existingCards,
     required List<LotusTransaction> existingTransactions,
     required List<LotusCategory> categories,
-    int daysBack = 90,
+    int daysBack = 180,
   }) async {
     if (!config.hasCredentials) {
       throw Exception('Informe seu Client ID e Client Secret do Meu Pluggy.');
@@ -585,7 +916,6 @@ class PluggyOpenFinanceService {
       ...config.itemIds.map((e) => e.trim()).where((e) => e.isNotEmpty),
     };
 
-    // Auto-discover connected items if none were pasted manually
     if (effectiveItemIds.isEmpty) {
       final discovered = await fetchItems(apiKey);
       for (final item in discovered) {
@@ -604,17 +934,11 @@ class PluggyOpenFinanceService {
       );
     }
 
-    final syncedAccounts = <LotusAccount>[];
-    final syncedCards = <LotusCreditCard>[];
-    final newTransactions = <LotusTransaction>[];
-    final itemsInfo = <PluggyItemInfo>[];
+    final rawItems = <Map<String, dynamic>>[];
+    final rawAccounts = <Map<String, dynamic>>[];
+    final rawBills = <Map<String, dynamic>>[];
+    final rawTransactions = <Map<String, dynamic>>[];
     final warnings = <String>[];
-    var skippedDuplicates = 0;
-
-    final existingExternalTxIds = existingTransactions
-        .map((t) => t.externalId)
-        .whereType<String>()
-        .toSet();
 
     final fromDate = DateTime.now().subtract(Duration(days: daysBack));
     final fromStr =
@@ -627,12 +951,12 @@ class PluggyOpenFinanceService {
       PluggyItemInfo itemInfo;
       try {
         itemInfo = await fetchItem(apiKey, itemId);
-        itemsInfo.add(itemInfo);
       } catch (e) {
         warnings.add(e.toString().replaceFirst('Exception: ', ''));
         itemInfo = PluggyItemInfo(
           id: itemId,
           institutionName: 'Banco conectado',
+          connectorName: 'Banco conectado',
           status: 'UNKNOWN',
         );
       }
@@ -654,163 +978,98 @@ class PluggyOpenFinanceService {
       }
 
       final accBody = jsonDecode(accRes.body) as Map<String, dynamic>;
-      final rawAccounts = (accBody['results'] as List<dynamic>?) ?? <dynamic>[];
-      final bankColor = _brandColorForInstitution(itemInfo.institutionName);
+      final itemAccounts = (accBody['results'] as List<dynamic>?) ?? <dynamic>[];
+      var accCount = 0;
+      var cardCount = 0;
 
-      // Keep track of first checking account in this item to link credit cards
-      String? primaryBankAccountId;
-      final itemHasCreditCard = existingCards.isNotEmpty ||
-          rawAccounts.any((e) {
-            final m = Map<String, dynamic>.from(e as Map);
-            final t = (m['type'] as String? ?? '').toUpperCase();
-            final s = (m['subtype'] as String? ?? '').toUpperCase();
-            return t == 'CREDIT' || s.contains('CREDIT');
-          });
-
-      for (final entry in rawAccounts) {
-        final accMap = Map<String, dynamic>.from(entry as Map);
+      for (final entry in itemAccounts) {
+        if (entry is! Map) continue;
+        final accMap = Map<String, dynamic>.from(entry);
         final extAccId = accMap['id'] as String? ?? '';
         final type = (accMap['type'] as String? ?? 'BANK').toUpperCase();
         final subtype = (accMap['subtype'] as String? ?? '').toUpperCase();
-        final name = (accMap['name'] as String? ?? itemInfo.institutionName)
-            .trim();
-        final balance = (accMap['balance'] as num?)?.toDouble() ?? 0.0;
-        final number = (accMap['number'] as String? ?? '').trim();
-
-        if (type == 'CREDIT' || subtype.contains('CREDIT')) {
-          final creditData =
-              accMap['creditData'] as Map<String, dynamic>? ??
-                  <String, dynamic>{};
-          final creditLimit =
-              (creditData['creditLimit'] as num?)?.toDouble() ?? 3000.0;
-          final brand = (creditData['brand'] as String?) ?? 'Mastercard';
-          final closeDateRaw = creditData['balanceCloseDate'] as String?;
-          final dueDateRaw = creditData['balanceDueDate'] as String?;
-          final closeDate =
-              closeDateRaw != null ? DateTime.tryParse(closeDateRaw) : null;
-          final dueDate =
-              dueDateRaw != null ? DateTime.tryParse(dueDateRaw) : null;
-
-          final matchedCard = existingCards.cast<LotusCreditCard?>().firstWhere(
-                (c) => c != null && c.externalAccountId == extAccId,
-                orElse: () => null,
-              );
-
-          final digits = number.length >= 4
-              ? number.substring(number.length - 4)
-              : number;
-
-          final cardId = matchedCard?.id ?? 'card_of_$extAccId';
-          final card = LotusCreditCard(
-            id: cardId,
-            name: name.isNotEmpty ? name : 'Cartão ${itemInfo.institutionName}',
-            bankName: itemInfo.institutionName,
-            color: matchedCard?.color ?? bankColor,
-            creditLimit: creditLimit > 0 ? creditLimit : 3000.0,
-            closingDay: (closeDate?.day ?? matchedCard?.closingDay ?? 25)
-                .clamp(1, 28),
-            dueDay:
-                (dueDate?.day ?? matchedCard?.dueDay ?? 5).clamp(1, 28),
-            lastFourDigits: digits,
-            brand: _normalizeBrand(brand),
-            linkedAccountId: primaryBankAccountId ??
-                matchedCard?.linkedAccountId ??
-                (existingAccounts.isNotEmpty
-                    ? existingAccounts.first.id
-                    : 'acc_inter'),
-            externalAccountId: extAccId,
-            externalItemId: itemId,
-            externalUsedLimit: balance.abs(),
-            lastSyncedAt: DateTime.now(),
-          );
-          syncedCards.add(card);
-
-          // Fetch transactions for this credit card
-          final rawTxs = await _fetchAccountTransactions(
-            apiKey: apiKey,
-            accountId: extAccId,
-            fromDate: fromStr,
-          );
-          for (final rawTx in rawTxs) {
-            final txId = rawTx['id'] as String? ?? '';
-            if (txId.isNotEmpty && existingExternalTxIds.contains(txId)) {
-              skippedDuplicates++;
-              continue;
-            }
-            final mapped = _mapPluggyTransaction(
-              rawTx: rawTx,
-              accountId: card.linkedAccountId,
-              creditCard: card,
-              categories: categories,
-            );
-            if (mapped != null) {
-              if (txId.isNotEmpty) existingExternalTxIds.add(txId);
-              newTransactions.add(mapped);
-            }
-          }
+        final isCredit = type == 'CREDIT' || subtype.contains('CREDIT');
+        if (isCredit) {
+          cardCount++;
         } else {
-          final matchedAcc = existingAccounts.cast<LotusAccount?>().firstWhere(
-                (a) => a != null && a.externalId == extAccId,
-                orElse: () => null,
-              );
-          final accountId = matchedAcc?.id ?? 'acc_of_$extAccId';
-          primaryBankAccountId ??= accountId;
+          accCount++;
+        }
 
-          final account = LotusAccount(
-            id: accountId,
-            name: name.isNotEmpty ? name : itemInfo.institutionName,
-            icon: matchedAcc?.icon ??
-                (subtype.contains('SAVINGS') ? '🐷' : '🏦'),
-            color: matchedAcc?.color ?? bankColor,
-            initialBalance: matchedAcc?.initialBalance ?? balance,
-            accountType: subtype.contains('SAVINGS')
-                ? 'savings'
-                : (type == 'INVESTMENT' ? 'investment' : 'checking'),
-            institution: itemInfo.institutionName,
-            includeInTotal: matchedAcc?.includeInTotal ?? true,
-            externalId: extAccId,
-            externalItemId: itemId,
-            externalBalance: balance,
-            lastSyncedAt: DateTime.now(),
-          );
-          syncedAccounts.add(account);
+        rawAccounts.add(<String, dynamic>{
+          ...accMap,
+          'itemId': itemId,
+          'connectorName': itemInfo.connectorName,
+          'institutionName': itemInfo.institutionName,
+        });
 
-          // Fetch transactions for this bank account
-          final rawTxs = await _fetchAccountTransactions(
-            apiKey: apiKey,
-            accountId: extAccId,
-            fromDate: fromStr,
+        if (isCredit && extAccId.isNotEmpty) {
+          final billsRes = await _client.get(
+            Uri.parse('$baseUrl/bills?accountId=$extAccId&pageSize=24'),
+            headers: <String, String>{
+              'X-API-KEY': apiKey,
+              'Accept': 'application/json',
+            },
           );
-          for (final rawTx in rawTxs) {
-            final txId = rawTx['id'] as String? ?? '';
-            if (txId.isNotEmpty && existingExternalTxIds.contains(txId)) {
-              skippedDuplicates++;
-              continue;
-            }
-            final mapped = _mapPluggyTransaction(
-              rawTx: rawTx,
-              accountId: account.id,
-              creditCard: null,
-              categories: categories,
-              hasAnyCreditCard: itemHasCreditCard,
-            );
-            if (mapped != null) {
-              if (txId.isNotEmpty) existingExternalTxIds.add(txId);
-              newTransactions.add(mapped);
+          if (billsRes.statusCode >= 200 && billsRes.statusCode < 300) {
+            final billsBody =
+                jsonDecode(billsRes.body) as Map<String, dynamic>;
+            for (final b in (billsBody['results'] as List<dynamic>?) ??
+                <dynamic>[]) {
+              if (b is! Map) continue;
+              rawBills.add(<String, dynamic>{
+                ...Map<String, dynamic>.from(b),
+                'pluggyAccountId': extAccId,
+                'itemId': itemId,
+              });
             }
           }
         }
+
+        if (extAccId.isNotEmpty) {
+          final accTxs = await _fetchAccountTransactions(
+            apiKey: apiKey,
+            accountId: extAccId,
+            fromDate: fromStr,
+          );
+          for (final tx in accTxs) {
+            rawTransactions.add(<String, dynamic>{
+              ...tx,
+              'pluggyAccountId': extAccId,
+              'pluggyAccountType': type,
+              'pluggyItemId': itemId,
+            });
+          }
+        }
       }
+
+      rawItems.add(
+        PluggyItemInfo(
+          id: itemInfo.id,
+          institutionName: itemInfo.institutionName,
+          connectorName: itemInfo.connectorName,
+          status: itemInfo.status,
+          accountCount: accCount,
+          cardCount: cardCount,
+          lastUpdatedAt: itemInfo.lastUpdatedAt,
+        ).toMap(),
+      );
     }
 
-    return PluggySyncedPayload(
-      accounts: syncedAccounts,
-      creditCards: syncedCards,
-      transactions: newTransactions,
-      items: itemsInfo,
-      skippedDuplicates: skippedDuplicates,
-      warnings: warnings,
+    final payload = parseBackendSyncResponse(
+      body: <String, dynamic>{
+        'items': rawItems,
+        'accounts': rawAccounts,
+        'bills': rawBills,
+        'transactions': rawTransactions,
+        'warnings': warnings,
+      },
+      existingAccounts: existingAccounts,
+      existingCards: existingCards,
+      categories: categories,
     );
+
+    await saveCachedItems(payload.items);
+    return payload;
   }
 
   Future<List<Map<String, dynamic>>> _fetchAccountTransactions({
@@ -823,19 +1082,58 @@ class PluggyOpenFinanceService {
       'Accept': 'application/json',
     };
 
-    // Pluggy v2 cursor endpoint uses `accountId` + `dateFrom` (no `pageSize`/`from`).
-    final uri = Uri.parse(
-      '$baseUrl/v2/transactions?accountId=$accountId&dateFrom=$fromDate',
-    );
-    final res = await _client.get(uri, headers: headers);
+    final all = <Map<String, dynamic>>[];
+    String? nextUrl =
+        '$baseUrl/v2/transactions?accountId=$accountId&dateFrom=$fromDate';
 
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      return <Map<String, dynamic>>[];
+    for (var page = 0; page < 8 && nextUrl != null; page++) {
+      final res = await _client.get(Uri.parse(nextUrl), headers: headers);
+      if (res.statusCode < 200 || res.statusCode >= 300) break;
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final list = (decoded['results'] as List<dynamic>?) ?? <dynamic>[];
+      for (final e in list) {
+        if (e is Map) all.add(Map<String, dynamic>.from(e));
+      }
+
+      final next = decoded['next'];
+      if (next is String && next.isNotEmpty) {
+        nextUrl = next.startsWith('http')
+            ? next
+            : '$baseUrl/v2/transactions${next.startsWith('?') ? next : '?$next'}';
+      } else {
+        nextUrl = null;
+      }
     }
+    return all;
+  }
 
-    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-    final list = (decoded['results'] as List<dynamic>?) ?? <dynamic>[];
-    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  static bool _isCreditCardBillPayment(String lowerDesc, String lowerCat) {
+    final isRefund = lowerDesc.contains('estorno') ||
+        lowerDesc.contains('reembolso') ||
+        lowerDesc.contains('refund') ||
+        lowerDesc.contains('cashback') ||
+        lowerDesc.contains('devolucao') ||
+        lowerDesc.contains('chargeback') ||
+        lowerDesc.contains('desconto') ||
+        lowerDesc.contains('bonificacao') ||
+        lowerDesc.contains('credito iof');
+    if (isRefund) return false;
+
+    return lowerCat.contains('credit card payment') ||
+        lowerCat == 'payment' ||
+        lowerDesc.contains('pagto') ||
+        lowerDesc.contains('pgto') ||
+        lowerDesc.contains('pagamento') ||
+        lowerDesc.contains('pag boleto') ||
+        lowerDesc.contains('pag fatura') ||
+        lowerDesc.contains('payment received') ||
+        lowerDesc.contains('deb aut') ||
+        lowerDesc.contains('debito automatico') ||
+        lowerDesc.contains('inclusao de pagamento') ||
+        lowerDesc.contains('credito de pagamento') ||
+        lowerDesc.contains('fatura paga') ||
+        lowerDesc.contains('recebimento de fatura');
   }
 
   LotusTransaction? _mapPluggyTransaction({
@@ -858,17 +1156,17 @@ class PluggyOpenFinanceService {
     final lowerCat = _normalizeForMatch(rawTx['category'] as String? ?? '');
     final rawType = (rawTx['type'] as String? ?? '').toUpperCase();
 
-    // Filter out non-cashflow Open Finance noise so Receitas & Despesas stay exact:
-    // 1. Credit card CREDIT entries (bill payments / card credits are never income)
-    // 2. Automatic bank investment sweeps (e.g. Bradesco Invest Fácil)
-    // 3. Same-person transfers between own accounts
-    // 4. Checking-account credit card bill payments (avoids double-counting card spend)
-    final bool isExpense;
+    final String txType;
     if (creditCard != null) {
       if (rawType == 'CREDIT') {
-        return null;
+        if (_isCreditCardBillPayment(lowerDesc, lowerCat)) {
+          return null;
+        }
+        // Preserve refunds/estornos/cashback so card invoice totals match the bank!
+        txType = 'estorno_cartao';
+      } else {
+        txType = 'despesa';
       }
-      isExpense = true;
     } else {
       final isInvestmentSweep = lowerCat.contains('investment') ||
           lowerCat.contains('investimento') ||
@@ -905,32 +1203,52 @@ class PluggyOpenFinanceService {
             lowerDesc.contains('pagto cartao') ||
             lowerDesc.contains('pgto cartao') ||
             lowerDesc.contains('pagamento cartao') ||
+            lowerDesc.contains('pagamento de cartao') ||
+            lowerDesc.contains('pagto eletronico cartao') ||
             lowerDesc.contains('fatura cartao') ||
             lowerDesc.contains('pagamento fatura') ||
             lowerDesc.contains('pagamento de fatura') ||
             lowerDesc.contains('pag fatura') ||
+            lowerDesc.contains('pagto fatura') ||
+            lowerDesc.contains('pgto fatura') ||
             lowerDesc.contains('bradescard') ||
             lowerDesc.contains('cartao de credito') ||
             lowerDesc.contains('cartao credito') ||
             lowerDesc.contains('visa platinum') ||
             lowerDesc.contains('deb aut cartao') ||
-            lowerDesc.contains('debito automatico cartao');
+            lowerDesc.contains('debito automatico cartao') ||
+            lowerDesc.contains('itaucard') ||
+            lowerDesc.contains('nubank fatura') ||
+            lowerDesc.contains('fatura nubank') ||
+            lowerDesc.contains('fatura inter') ||
+            lowerDesc.contains('fatura visa') ||
+            lowerDesc.contains('fatura mastercard');
         if (isCardBillPayment) return null;
       }
 
-      isExpense = rawType == 'DEBIT' || (rawType.isEmpty && rawAmount < 0);
+      final isExpense =
+          rawType == 'DEBIT' || (rawType.isEmpty && rawAmount < 0);
+      txType = isExpense ? 'despesa' : 'receita';
     }
 
-    final txType = isExpense ? 'despesa' : 'receita';
     final dateRaw = rawTx['date'] as String?;
     final date = (dateRaw != null ? DateTime.tryParse(dateRaw) : null) ??
         DateTime.now();
 
-    final category = BankStatementParser.suggestCategory(
-      description: description,
-      type: txType,
-      categories: categories,
-    );
+    final category = txType == 'estorno_cartao'
+        ? const LotusCategory(
+            id: 'cat_estorno',
+            name: 'Estorno / Crédito',
+            icon: '↩️',
+            color: Color(0xFF10B981),
+            monthlyLimit: 0,
+            type: 'receita',
+          )
+        : BankStatementParser.suggestCategory(
+            description: description,
+            type: txType,
+            categories: categories,
+          );
 
     final extId = rawTx['id'] as String?;
     final paymentData = rawTx['paymentData'] as Map<String, dynamic>?;
@@ -958,8 +1276,11 @@ class PluggyOpenFinanceService {
         : null;
 
     final now = DateTime.now();
+    final officialBill =
+        billMonth != null ? creditCard?.officialBills[billMonth] : null;
     final isPastMonthBill = creditCard != null &&
-        (billId != null && paidBillIds.contains(billId) ||
+        ((officialBill?.isPaid == true) ||
+            (billId != null && paidBillIds.contains(billId)) ||
             (billMonth != null &&
                 billMonth.compareTo(
                       LotusCreditCard.billMonthKey(
@@ -992,6 +1313,49 @@ class PluggyOpenFinanceService {
       externalId: extId,
       isPaid: creditCard == null || isPastMonthBill,
     );
+  }
+
+  static String _resolveInstitutionName({
+    required String rawInstitution,
+    required String accountName,
+  }) {
+    final normInst = _normalizeForMatch(rawInstitution);
+    if (normInst.isNotEmpty &&
+        !normInst.contains('meupluggy') &&
+        !normInst.contains('meu pluggy')) {
+      return rawInstitution;
+    }
+    final normAcc = _normalizeForMatch(accountName);
+    if (normAcc.contains('bradesco') || normAcc.contains('bradescard')) {
+      return 'Banco Bradesco';
+    }
+    if (normAcc.contains('nubank') || normAcc.contains('nu pagamentos')) {
+      return 'Nubank';
+    }
+    if (normAcc.contains('inter')) return 'Banco Inter';
+    if (normAcc.contains('itau')) return 'Itaú';
+    if (normAcc.contains('mercado pago')) return 'Mercado Pago';
+    if (normAcc.contains('santander')) return 'Santander';
+    if (normAcc.contains('banco do brasil') || normAcc.contains('ourocard')) {
+      return 'Banco do Brasil';
+    }
+    if (normAcc.contains('caixa')) return 'Caixa';
+    if (normAcc.contains('c6')) return 'C6 Bank';
+    if (normAcc.contains('btg')) return 'BTG Pactual';
+    if (normAcc.contains('picpay')) return 'PicPay';
+    if (normAcc.contains('pagbank') || normAcc.contains('pagseguro')) {
+      return 'PagBank';
+    }
+    return rawInstitution;
+  }
+
+  static String? _inferBrandFromName(String name) {
+    final lower = name.toLowerCase();
+    if (lower.contains('visa')) return 'Visa';
+    if (lower.contains('elo')) return 'Elo';
+    if (lower.contains('amex') || lower.contains('american')) return 'Amex';
+    if (lower.contains('master')) return 'Mastercard';
+    return null;
   }
 
   static String _normalizeForMatch(String input) {
@@ -1043,6 +1407,10 @@ class PluggyOpenFinanceService {
     if (lower.contains('caixa')) return const Color(0xFF005CA9);
     if (lower.contains('c6')) return const Color(0xFF242424);
     if (lower.contains('btg')) return const Color(0xFF1D4ED8);
+    if (lower.contains('picpay')) return const Color(0xFF11C76F);
+    if (lower.contains('pagbank') || lower.contains('pagseguro')) {
+      return const Color(0xFF00A859);
+    }
     return const Color(0xFF10B981);
   }
 

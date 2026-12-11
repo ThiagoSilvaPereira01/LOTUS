@@ -1,7 +1,65 @@
 import 'package:material_ui/material_ui.dart';
 
+/// Official credit card invoice snapshot returned by Open Finance (Pluggy `/bills`).
+/// Keyed by canonical due month `"YYYY-MM"`.
+class LotusOfficialBillSnapshot {
+  const LotusOfficialBillSnapshot({
+    required this.billId,
+    required this.billMonth,
+    required this.totalAmount,
+    required this.dueDate,
+    this.closingDate,
+    this.minimumPayment,
+    this.isPaid = false,
+  });
+
+  final String billId;
+  final String billMonth; // "YYYY-MM" (due month)
+  final double totalAmount;
+  final DateTime dueDate;
+  final DateTime? closingDate;
+  final double? minimumPayment;
+  final bool isPaid;
+
+  Map<String, dynamic> toMap() {
+    return <String, dynamic>{
+      'bill_id': billId,
+      'bill_month': billMonth,
+      'total_amount': totalAmount,
+      'due_date': dueDate.toIso8601String(),
+      'closing_date': closingDate?.toIso8601String(),
+      'minimum_payment': minimumPayment,
+      'is_paid': isPaid,
+    };
+  }
+
+  factory LotusOfficialBillSnapshot.fromMap(Map<String, dynamic> map) {
+    final rawTotal = map['total_amount'];
+    final rawMin = map['minimum_payment'];
+    final rawDue = map['due_date'] as String?;
+    final rawClose = map['closing_date'] as String?;
+    return LotusOfficialBillSnapshot(
+      billId: map['bill_id'] as String? ?? '',
+      billMonth: map['bill_month'] as String? ?? '',
+      totalAmount: rawTotal is num ? rawTotal.toDouble() : 0.0,
+      dueDate:
+          (rawDue != null ? DateTime.tryParse(rawDue) : null) ?? DateTime.now(),
+      closingDate: rawClose != null ? DateTime.tryParse(rawClose) : null,
+      minimumPayment: rawMin is num ? rawMin.toDouble() : null,
+      isPaid: map['is_paid'] as bool? ?? false,
+    );
+  }
+}
+
 /// Represents a dedicated credit card with real credit limit, closing day,
-/// due day, linked checking account, and optional Open Finance linkage.
+/// due day, linked checking account, official Open Finance bills, and linkage.
+///
+/// Canonical `billMonth` convention (matches Brazilian banks & Pluggy `/bills`):
+/// `billMonth` ALWAYS represents the **due month** (Mês de Vencimento).
+/// Example: Card closes on day 25 and is due on day 10 (`dueDay < closingDay`):
+///   - Bill "2026-12" closes on 25/11/2026 and is due on 10/12/2026.
+///   - A purchase on 10/11/2026 belongs to "2026-12".
+///   - A purchase on 26/11/2026 or 10/12/2026 belongs to "2027-01".
 class LotusCreditCard {
   const LotusCreditCard({
     required this.id,
@@ -18,6 +76,7 @@ class LotusCreditCard {
     this.externalItemId,
     this.externalUsedLimit,
     this.lastSyncedAt,
+    this.officialBills = const <String, LotusOfficialBillSnapshot>{},
   });
 
   final String id;
@@ -36,6 +95,9 @@ class LotusCreditCard {
   final String? externalItemId;
   final double? externalUsedLimit;
   final DateTime? lastSyncedAt;
+
+  /// Official synced bills keyed by "YYYY-MM" (due month)
+  final Map<String, LotusOfficialBillSnapshot> officialBills;
 
   bool get isOpenFinanceLinked =>
       externalAccountId != null && externalAccountId!.trim().isNotEmpty;
@@ -57,31 +119,46 @@ class LotusCreditCard {
     return DateTime(y, m, 1);
   }
 
-  /// Computes which invoice month a purchase on [purchaseDate] belongs to,
-  /// based on [closingDay]. Purchases on or after [closingDay] roll over
-  /// to the following month's bill.
+  /// Computes the canonical due-month (`billMonth`) that a purchase on
+  /// [purchaseDate] belongs to, based on [closingDay] and [dueDay].
   DateTime invoiceMonthForPurchase(DateTime purchaseDate) {
-    if (purchaseDate.day >= closingDay) {
-      return DateTime(purchaseDate.year, purchaseDate.month + 1, 1);
+    final closingMonth = purchaseDate.day >= closingDay
+        ? DateTime(purchaseDate.year, purchaseDate.month + 1, 1)
+        : DateTime(purchaseDate.year, purchaseDate.month, 1);
+    if (dueDay < closingDay) {
+      return DateTime(closingMonth.year, closingMonth.month + 1, 1);
     }
-    return DateTime(purchaseDate.year, purchaseDate.month, 1);
+    return closingMonth;
   }
 
-  /// Computes the due date for a given [billMonth].
+  /// Returns the currently open bill month for this card at [reference].
+  DateTime currentOpenBillMonth([DateTime? reference]) {
+    return invoiceMonthForPurchase(reference ?? DateTime.now());
+  }
+
+  /// Computes the due date for a given canonical due-month [billMonth].
   DateTime dueDateForBillMonth(DateTime billMonth) {
-    final targetMonth = dueDay < closingDay
-        ? DateTime(billMonth.year, billMonth.month + 1, 1)
-        : DateTime(billMonth.year, billMonth.month, 1);
-    final lastDay = DateTime(targetMonth.year, targetMonth.month + 1, 0).day;
+    final official = officialBills[billMonthKey(billMonth)];
+    if (official != null) {
+      return official.dueDate;
+    }
+    final lastDay = DateTime(billMonth.year, billMonth.month + 1, 0).day;
     final clampedDay = dueDay > lastDay ? lastDay : dueDay;
-    return DateTime(targetMonth.year, targetMonth.month, clampedDay);
+    return DateTime(billMonth.year, billMonth.month, clampedDay);
   }
 
-  /// Computes the closing date for a given [billMonth].
+  /// Computes the closing date for a given canonical due-month [billMonth].
   DateTime closingDateForBillMonth(DateTime billMonth) {
-    final lastDay = DateTime(billMonth.year, billMonth.month + 1, 0).day;
+    final official = officialBills[billMonthKey(billMonth)];
+    if (official?.closingDate != null) {
+      return official!.closingDate!;
+    }
+    final closingMonth = dueDay < closingDay
+        ? DateTime(billMonth.year, billMonth.month - 1, 1)
+        : DateTime(billMonth.year, billMonth.month, 1);
+    final lastDay = DateTime(closingMonth.year, closingMonth.month + 1, 0).day;
     final clampedDay = closingDay > lastDay ? lastDay : closingDay;
-    return DateTime(billMonth.year, billMonth.month, clampedDay);
+    return DateTime(closingMonth.year, closingMonth.month, clampedDay);
   }
 
   LotusCreditCard copyWith({
@@ -98,7 +175,9 @@ class LotusCreditCard {
     String? externalAccountId,
     String? externalItemId,
     double? externalUsedLimit,
+    bool clearExternalUsedLimit = false,
     DateTime? lastSyncedAt,
+    Map<String, LotusOfficialBillSnapshot>? officialBills,
   }) {
     return LotusCreditCard(
       id: id ?? this.id,
@@ -113,8 +192,11 @@ class LotusCreditCard {
       linkedAccountId: linkedAccountId ?? this.linkedAccountId,
       externalAccountId: externalAccountId ?? this.externalAccountId,
       externalItemId: externalItemId ?? this.externalItemId,
-      externalUsedLimit: externalUsedLimit ?? this.externalUsedLimit,
+      externalUsedLimit: clearExternalUsedLimit
+          ? null
+          : (externalUsedLimit ?? this.externalUsedLimit),
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      officialBills: officialBills ?? this.officialBills,
     );
   }
 
@@ -134,6 +216,10 @@ class LotusCreditCard {
       'external_item_id': externalItemId,
       'external_used_limit': externalUsedLimit,
       'last_synced_at': lastSyncedAt?.toIso8601String(),
+      if (officialBills.isNotEmpty)
+        'official_bills': officialBills.map(
+          (k, v) => MapEntry<String, dynamic>(k, v.toMap()),
+        ),
     };
   }
 
@@ -145,6 +231,18 @@ class LotusCreditCard {
     final rawDue = map['due_day'];
     final rawExtUsed = map['external_used_limit'];
     final rawSynced = map['last_synced_at'];
+
+    final parsedBills = <String, LotusOfficialBillSnapshot>{};
+    final rawBills = map['official_bills'];
+    if (rawBills is Map) {
+      rawBills.forEach((key, value) {
+        if (value is Map) {
+          parsedBills[key.toString()] = LotusOfficialBillSnapshot.fromMap(
+            Map<String, dynamic>.from(value),
+          );
+        }
+      });
+    }
 
     return LotusCreditCard(
       id: docId ?? (map['id'] as String? ?? ''),
@@ -161,6 +259,7 @@ class LotusCreditCard {
       externalItemId: map['external_item_id'] as String?,
       externalUsedLimit: rawExtUsed is num ? rawExtUsed.toDouble() : null,
       lastSyncedAt: rawSynced is String ? DateTime.tryParse(rawSynced) : null,
+      officialBills: parsedBills,
     );
   }
 }

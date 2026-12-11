@@ -13,6 +13,7 @@ class LotusAccount {
     this.externalId,
     this.externalItemId,
     this.externalBalance,
+    this.linkedInvestmentBalance,
     this.lastSyncedAt,
   });
 
@@ -31,6 +32,7 @@ class LotusAccount {
   final String? externalId;
   final String? externalItemId;
   final double? externalBalance;
+  final double? linkedInvestmentBalance;
   final DateTime? lastSyncedAt;
 
   bool get isOpenFinanceLinked =>
@@ -62,6 +64,7 @@ class LotusAccount {
     String? externalId,
     String? externalItemId,
     double? externalBalance,
+    double? linkedInvestmentBalance,
     DateTime? lastSyncedAt,
     bool clearExternalBalance = false,
   }) {
@@ -79,6 +82,8 @@ class LotusAccount {
       externalBalance: clearExternalBalance
           ? null
           : (externalBalance ?? this.externalBalance),
+      linkedInvestmentBalance:
+          linkedInvestmentBalance ?? this.linkedInvestmentBalance,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
     );
   }
@@ -96,6 +101,8 @@ class LotusAccount {
       'external_id': externalId,
       'external_item_id': externalItemId,
       'external_balance': externalBalance,
+      if (linkedInvestmentBalance != null)
+        'linked_investment_balance': linkedInvestmentBalance,
       'last_synced_at': lastSyncedAt?.toIso8601String(),
     };
   }
@@ -107,6 +114,8 @@ class LotusAccount {
     final initial = rawInitial is num ? rawInitial.toDouble() : 0.0;
     final rawExtBal = map['external_balance'];
     final extBal = rawExtBal is num ? rawExtBal.toDouble() : null;
+    final rawInvBal = map['linked_investment_balance'];
+    final invBal = rawInvBal is num ? rawInvBal.toDouble() : null;
     final rawSynced = map['last_synced_at'];
     final syncedAt =
         rawSynced is String ? DateTime.tryParse(rawSynced) : null;
@@ -123,6 +132,7 @@ class LotusAccount {
       externalId: map['external_id'] as String?,
       externalItemId: map['external_item_id'] as String?,
       externalBalance: extBal,
+      linkedInvestmentBalance: invBal,
       lastSyncedAt: syncedAt,
     );
   }

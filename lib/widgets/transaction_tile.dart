@@ -33,7 +33,7 @@ class TransactionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.lotus;
     final Color amountColor;
-    if (transaction.isIncome) {
+    if (transaction.isIncome || transaction.isCreditRefund) {
       amountColor = p.income;
     } else if (transaction.isTransfer || transaction.isBillPayment) {
       amountColor = p.accent;
@@ -155,14 +155,16 @@ class TransactionTile extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               SplitCurrencyText(
-                value: transaction.isIncome || transaction.isTransfer
+                value: transaction.isIncome ||
+                        transaction.isTransfer ||
+                        transaction.isCreditRefund
                     ? transaction.amount
                     : -transaction.amount,
                 fontSize: 14.5,
                 fontWeight: FontWeight.w600,
                 color: amountColor,
                 decimalColor: amountColor.withValues(alpha: 0.55),
-                showPlus: transaction.isIncome,
+                showPlus: transaction.isIncome || transaction.isCreditRefund,
                 hide: hideBalance,
               ),
               if (onDelete != null) ...<Widget>[

@@ -859,12 +859,15 @@ Extrato de Conta Corrente
     );
     await store.saveCreditCard(card);
 
-    // Purchase before closing day -> same month bill
-    final decBill = card.invoiceMonthForPurchase(DateTime(2026, 12, 10));
-    expect(decBill, DateTime(2026, 12, 1));
-    // Purchase on/after closing day -> next month bill
-    final janBill = card.invoiceMonthForPurchase(DateTime(2026, 12, 22));
+    // Canonical due-month convention (closingDay: 20, dueDay: 1 -> dueDay < closingDay):
+    // Purchase on Dec 10 closes Dec 20 and is due Jan 1, 2027 -> billMonth 2027-01
+    final janBill = card.invoiceMonthForPurchase(DateTime(2026, 12, 10));
     expect(janBill, DateTime(2027, 1, 1));
+    expect(card.closingDateForBillMonth(janBill), DateTime(2026, 12, 20));
+    expect(card.dueDateForBillMonth(janBill), DateTime(2027, 1, 1));
+    // Purchase on/after closing day (Dec 22) closes Jan 20 and is due Feb 1 -> billMonth 2027-02
+    final febBill = card.invoiceMonthForPurchase(DateTime(2026, 12, 22));
+    expect(febBill, DateTime(2027, 2, 1));
 
     final food = store.categoriesByType('despesa').first;
     await store.addTransaction(
@@ -878,7 +881,7 @@ Extrato de Conta Corrente
       creditCardId: card.id,
     );
 
-    expect(store.billTotalForCard(card.id, DateTime(2026, 12, 1)), 600);
+    expect(store.billTotalForCard(card.id, DateTime(2027, 1, 1)), 600);
     expect(store.usedLimitForCard(card.id), 600);
     expect(store.availableLimitForCard(card.id), 4400);
     // Dedicated credit purchase doesn't debit checking account until bill is paid
@@ -887,11 +890,11 @@ Extrato de Conta Corrente
     // Pay credit card bill from Inter account
     final paid = await store.payCreditCardBill(
       cardId: card.id,
-      billMonth: DateTime(2026, 12, 1),
+      billMonth: DateTime(2027, 1, 1),
       sourceAccountId: 'acc_inter',
     );
     expect(paid, 600);
-    expect(store.isCardBillPaid(card.id, DateTime(2026, 12, 1)), isTrue);
+    expect(store.isCardBillPaid(card.id, DateTime(2027, 1, 1)), isTrue);
     expect(store.usedLimitForCard(card.id), 0);
     expect(store.balanceForAccount('acc_inter'), -600);
 
@@ -1088,5 +1091,179 @@ Extrato de Conta Corrente
     await store.adjustAccountBalance(store.accounts.first.id, 1245.80);
     expect(store.balanceForAccount(store.accounts.first.id), closeTo(1245.80, 0.01));
     expect(store.totalBalance, closeTo(1245.80, 0.01));
+  });
+
+  test(
+      'Open Finance multi-bank sync reconciles official bills, preserves card refunds, infers bank names and computes dynamic limit',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+
+    final service = PluggyOpenFinanceService(prefs: prefs);
+    final payload = service.parseBackendSyncResponse(
+      body: <String, dynamic>{
+        'items': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'item_mp_1',
+            'connectorName': 'MeuPluggy',
+            'institutionName': 'Banco Bradesco',
+            'status': 'UPDATED',
+            'accountCount': 1,
+            'cardCount': 1,
+          },
+          <String, dynamic>{
+            'id': 'item_nu_2',
+            'connectorName': 'Nubank',
+            'institutionName': 'Nubank',
+            'status': 'UPDATED',
+            'accountCount': 1,
+            'cardCount': 0,
+          },
+        ],
+        'accounts': <Map<String, dynamic>>[
+          // Put credit card BEFORE checking account to verify 2-pass linking!
+          <String, dynamic>{
+            'id': 'ext_visa_1',
+            'itemId': 'item_mp_1',
+            'type': 'CREDIT',
+            'subtype': 'CREDIT_CARD',
+            'name': 'VISA PLATINUM',
+            'institutionName': 'Banco Bradesco',
+            'balance': 0.0,
+            'number': '****4421',
+            'creditData': <String, dynamic>{
+              'creditLimit': 8800.0,
+              'brand': 'VISA',
+            },
+          },
+          <String, dynamic>{
+            'id': 'ext_brad_chk',
+            'itemId': 'item_mp_1',
+            'type': 'BANK',
+            'subtype': 'CHECKING_ACCOUNT',
+            'name': 'Banco Bradesco',
+            'institutionName': 'Banco Bradesco',
+            'balance': 0.0,
+            'itemInvestmentBalance': 1520.40,
+          },
+          <String, dynamic>{
+            'id': 'ext_nu_chk',
+            'itemId': 'item_nu_2',
+            'type': 'BANK',
+            'subtype': 'CHECKING_ACCOUNT',
+            'name': 'Conta Nubank',
+            'institutionName': 'Nubank',
+            'balance': 3100.00,
+          },
+        ],
+        'bills': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'bill_dec_2026',
+            'pluggyAccountId': 'ext_visa_1',
+            'dueDate': '2026-12-10T00:00:00.000Z',
+            'billClosingDate': '2026-11-25T00:00:00.000Z',
+            'totalAmount': 482.63,
+            'minimumPaymentAmount': 120.0,
+            'payments': <dynamic>[],
+          },
+        ],
+        'transactions': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'tx_card_1',
+            'pluggyAccountId': 'ext_visa_1',
+            'pluggyBillId': 'bill_dec_2026',
+            'type': 'DEBIT',
+            'amount': 500.00,
+            'description': 'SUPERMERCADO EXTRA',
+            'date': '2026-11-18T12:00:00.000Z',
+          },
+          <String, dynamic>{
+            'id': 'tx_card_refund',
+            'pluggyAccountId': 'ext_visa_1',
+            'pluggyBillId': 'bill_dec_2026',
+            'type': 'CREDIT',
+            'amount': -50.00,
+            'description': 'ESTORNO UBER *TRIP',
+            'date': '2026-11-20T12:00:00.000Z',
+          },
+          <String, dynamic>{
+            'id': 'tx_card_pay_noise',
+            'pluggyAccountId': 'ext_visa_1',
+            'pluggyBillId': 'bill_dec_2026',
+            'type': 'CREDIT',
+            'amount': -482.63,
+            'description': 'PAGTO ANTECIPADO PIX',
+            'date': '2026-12-09T12:00:00.000Z',
+          },
+        ],
+        'investments': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'inv_1',
+            'itemId': 'item_mp_1',
+            'name': 'Invest Fácil Bradesco',
+            'balance': 1520.40,
+          },
+        ],
+        'warnings': <String>[],
+        'diagnostics': <String, dynamic>{'billsCount': 1},
+      },
+      existingAccounts: store.accounts,
+      existingCards: store.creditCards,
+      categories: store.categories,
+    );
+
+    expect(payload.items.length, 2);
+    expect(payload.accounts.length, 2);
+    expect(payload.creditCards.length, 1);
+
+    final visaCard = payload.creditCards.first;
+    expect(visaCard.bankName, 'Banco Bradesco');
+    expect(visaCard.linkedAccountId, 'acc_of_ext_brad_chk');
+    expect(visaCard.closingDay, 25);
+    expect(visaCard.dueDay, 10);
+    expect(visaCard.officialBills['2026-12']?.totalAmount, closeTo(482.63, 0.01));
+
+    // Card bill payment excluded, refund preserved as 'estorno_cartao'
+    expect(payload.transactions.length, 2);
+    final refundTx =
+        payload.transactions.firstWhere((t) => t.id == 'tx_of_tx_card_refund');
+    expect(refundTx.type, 'estorno_cartao');
+    expect(refundTx.billMonth, '2026-12');
+
+    // Linked automatic investment captured on Bradesco checking account
+    final bradAcc =
+        payload.accounts.firstWhere((a) => a.id == 'acc_of_ext_brad_chk');
+    expect(bradAcc.linkedInvestmentBalance, closeTo(1520.40, 0.01));
+
+    // Persist into store & verify official bill total + net items + dynamic used limit
+    for (final a in payload.accounts) {
+      await store.saveAccount(a);
+    }
+    for (final c in payload.creditCards) {
+      await store.saveCreditCard(c);
+    }
+    for (final t in payload.transactions) {
+      await store.repository.saveTransaction(t);
+    }
+    await store.init();
+
+    final summary = store.cardBillSummary(
+      store.creditCardById(visaCard.id)!,
+      DateTime(2026, 12, 1),
+    );
+    expect(summary.hasOfficialBill, isTrue);
+    expect(summary.totalAmount, closeTo(482.63, 0.01));
+    expect(summary.calculatedItemsTotal, closeTo(450.00, 0.01));
+    // Dynamic used limit falls back to unpaid card transactions (450.00) when Pluggy balance is 0!
+    expect(summary.usedLimit, closeTo(450.00, 0.01));
+    expect(summary.availableLimit, closeTo(8350.00, 0.01));
+    // Refund reduces net monthly expense instead of inflating income
+    expect(store.monthlyTotal(DateTime(2026, 11, 1), 'despesa'), closeTo(450.00, 0.01));
+    expect(store.monthlyTotal(DateTime(2026, 11, 1), 'receita'), 0.0);
   });
 }

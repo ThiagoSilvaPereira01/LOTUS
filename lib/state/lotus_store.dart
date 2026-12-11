@@ -74,6 +74,9 @@ class CreditCardBillSummary {
     required this.status,
     required this.dueDate,
     required this.closingDate,
+    this.officialTotalAmount,
+    this.calculatedItemsTotal = 0.0,
+    this.minimumPayment,
   });
 
   final LotusCreditCard card;
@@ -85,6 +88,11 @@ class CreditCardBillSummary {
   final CreditBillStatus status;
   final DateTime dueDate;
   final DateTime closingDate;
+  final double? officialTotalAmount;
+  final double calculatedItemsTotal;
+  final double? minimumPayment;
+
+  bool get hasOfficialBill => officialTotalAmount != null;
 
   double get limitUsageRatio => card.creditLimit > 0
       ? (usedLimit / card.creditLimit).clamp(0.0, 1.0)
@@ -382,7 +390,8 @@ class LotusStore extends ChangeNotifier {
     final key = LotusCreditCard.billMonthKey(billMonth);
     final card = creditCardById(cardId);
     return _transactions.where((t) {
-      if (t.creditCardId != cardId || !t.isExpense) return false;
+      if (t.creditCardId != cardId) return false;
+      if (!t.isExpense && !t.isCreditRefund) return false;
       if (t.billMonth != null && t.billMonth!.isNotEmpty) {
         return t.billMonth == key;
       }
@@ -396,23 +405,51 @@ class LotusStore extends ChangeNotifier {
     }).toList();
   }
 
+  double _netItemsTotal(List<LotusTransaction> items) {
+    var net = 0.0;
+    for (final t in items) {
+      if (t.isCreditRefund) {
+        net -= t.amount;
+      } else {
+        net += t.amount;
+      }
+    }
+    return net < 0 ? 0.0 : net;
+  }
+
   double billTotalForCard(String cardId, DateTime billMonth) {
-    return transactionsForCardBill(cardId, billMonth)
-        .fold<double>(0.0, (sum, t) => sum + t.amount);
+    final card = creditCardById(cardId);
+    final key = LotusCreditCard.billMonthKey(billMonth);
+    final official = card?.officialBills[key];
+    final itemsTotal = _netItemsTotal(transactionsForCardBill(cardId, billMonth));
+    if (official != null && official.totalAmount > 0) {
+      return official.totalAmount;
+    }
+    return itemsTotal;
   }
 
   double usedLimitForCard(String cardId) {
     final card = creditCardById(cardId);
-    if (card?.externalUsedLimit != null) {
-      return card!.externalUsedLimit!;
+    if (card?.externalUsedLimit != null && card!.externalUsedLimit! > 0) {
+      return card.externalUsedLimit!;
     }
     var used = 0.0;
     for (final t in _transactions) {
-      if (t.creditCardId == cardId && t.isExpense && !t.isPaid) {
+      if (t.creditCardId != cardId || t.isPaid) continue;
+      if (t.isExpense) {
         used += t.amount;
+      } else if (t.isCreditRefund) {
+        used -= t.amount;
       }
     }
-    return used;
+    if (used <= 0 && card != null && card.officialBills.isNotEmpty) {
+      for (final b in card.officialBills.values) {
+        if (!b.isPaid && b.totalAmount > 0) {
+          used += b.totalAmount;
+        }
+      }
+    }
+    return used < 0 ? 0.0 : used;
   }
 
   double availableLimitForCard(String cardId) {
@@ -423,6 +460,9 @@ class LotusStore extends ChangeNotifier {
   }
 
   bool isCardBillPaid(String cardId, DateTime billMonth) {
+    final card = creditCardById(cardId);
+    final official = card?.officialBills[LotusCreditCard.billMonthKey(billMonth)];
+    if (official != null && official.isPaid) return true;
     final items = transactionsForCardBill(cardId, billMonth);
     if (items.isEmpty) return false;
     return items.every((t) => t.isPaid);
@@ -432,17 +472,23 @@ class LotusStore extends ChangeNotifier {
     LotusCreditCard card,
     DateTime billMonth,
   ) {
+    final key = LotusCreditCard.billMonthKey(billMonth);
+    final official = card.officialBills[key];
     final items = transactionsForCardBill(card.id, billMonth);
-    final total = items.fold<double>(0.0, (sum, t) => sum + t.amount);
+    final calculatedItemsTotal = _netItemsTotal(items);
+    final total = (official != null && official.totalAmount > 0)
+        ? official.totalAmount
+        : calculatedItemsTotal;
     final used = usedLimitForCard(card.id);
     final available =
         (card.creditLimit - used).clamp(0.0, double.infinity);
-    final closing = card.closingDateForBillMonth(billMonth);
-    final due = card.dueDateForBillMonth(billMonth);
+    final closing = official?.closingDate ?? card.closingDateForBillMonth(billMonth);
+    final due = official?.dueDate ?? card.dueDateForBillMonth(billMonth);
     final now = DateTime.now();
 
     CreditBillStatus status;
-    if (items.isNotEmpty && items.every((t) => t.isPaid)) {
+    if ((official != null && official.isPaid) ||
+        (items.isNotEmpty && items.every((t) => t.isPaid))) {
       status = CreditBillStatus.paid;
     } else if (now.isAfter(closing)) {
       status = CreditBillStatus.closed;
@@ -460,6 +506,12 @@ class LotusStore extends ChangeNotifier {
       status: status,
       dueDate: due,
       closingDate: closing,
+      officialTotalAmount:
+          (official != null && official.totalAmount > 0)
+              ? official.totalAmount
+              : null,
+      calculatedItemsTotal: calculatedItemsTotal,
+      minimumPayment: official?.minimumPayment,
     );
   }
 
@@ -468,9 +520,15 @@ class LotusStore extends ChangeNotifier {
     final currentMonth = DateTime(now.year, now.month, 1);
     var total = 0.0;
     for (final card in _creditCards) {
-      final summary = cardBillSummary(card, currentMonth);
-      if (summary.status != CreditBillStatus.paid) {
-        total += summary.totalAmount;
+      final monthsToCheck = <DateTime>{
+        currentMonth,
+        card.currentOpenBillMonth(now),
+      };
+      for (final m in monthsToCheck) {
+        final summary = cardBillSummary(card, m);
+        if (summary.status != CreditBillStatus.paid) {
+          total += summary.totalAmount;
+        }
       }
     }
     return total;
@@ -491,7 +549,7 @@ class LotusStore extends ChangeNotifier {
         .toList();
     if (unpaidItems.isEmpty) return 0.0;
 
-    final total = unpaidItems.fold<double>(0.0, (sum, t) => sum + t.amount);
+    final total = _netItemsTotal(unpaidItems);
     final updatedItems = <LotusTransaction>[];
 
     for (final tx in unpaidItems) {
@@ -538,7 +596,7 @@ class LotusStore extends ChangeNotifier {
 
   Future<OpenFinanceSyncResult> syncWithPluggy(
     PluggyOpenFinanceService service, {
-    int daysBack = 90,
+    int daysBack = 180,
   }) async {
     final config = service.loadConfig();
     final payload = await service.fetchAll(
@@ -555,7 +613,7 @@ class LotusStore extends ChangeNotifier {
   Future<OpenFinanceSyncResult> syncWithPluggyBackend(
     PluggyOpenFinanceService service, {
     String? newItemId,
-    int daysBack = 90,
+    int daysBack = 180,
   }) async {
     final payload = await service.fetchAllViaBackend(
       existingAccounts: _accounts,
@@ -573,10 +631,57 @@ class LotusStore extends ChangeNotifier {
     );
   }
 
+  /// Disconnects a specific Open Finance bank item and removes its synced
+  /// accounts, credit cards, and Open Finance transactions locally & remotely.
+  Future<void> disconnectOpenFinanceItem(
+    PluggyOpenFinanceService service,
+    String itemId, {
+    bool purgeData = true,
+  }) async {
+    await service.disconnectItemViaBackend(itemId, purgeData: purgeData);
+    if (!purgeData) return;
+
+    final accIds = _accounts
+        .where((a) => a.externalItemId == itemId)
+        .map((a) => a.id)
+        .toSet();
+    final cardIds = _creditCards
+        .where((c) => c.externalItemId == itemId)
+        .map((c) => c.id)
+        .toSet();
+
+    for (final id in accIds) {
+      if (_accounts.length > 1) {
+        _accounts.removeWhere((a) => a.id == id);
+        await repository.deleteAccount(id);
+      }
+    }
+    for (final id in cardIds) {
+      _creditCards.removeWhere((c) => c.id == id);
+      await repository.deleteCreditCard(id);
+    }
+
+    final txToRemove = _transactions
+        .where(
+          (t) =>
+              t.id.startsWith('tx_of_') &&
+              (accIds.contains(t.accountId) ||
+                  (t.creditCardId != null && cardIds.contains(t.creditCardId))),
+        )
+        .map((t) => t.id)
+        .toList();
+
+    for (final id in txToRemove) {
+      _transactions.removeWhere((t) => t.id == id);
+      await repository.deleteTransaction(id);
+    }
+    notifyListeners();
+  }
+
   Future<OpenFinanceSyncResult> _applyPluggyPayload(
     PluggyOpenFinanceService service,
     PluggySyncedPayload payload, {
-    int daysBack = 90,
+    int daysBack = 180,
     bool pruneStaleOpenFinanceTx = false,
   }) async {
     for (final acc in payload.accounts) {
@@ -621,22 +726,24 @@ class LotusStore extends ChangeNotifier {
             (tx.externalId != null && existing.externalId == tx.externalId),
       );
       if (existingIdx >= 0) {
-        // Refresh metadata (billMonth, isPaid, type, installments) in place
-        // without creating duplicates so fixes apply automatically on resync!
         final existing = _transactions[existingIdx];
         final needsRefresh = existing.type != tx.type ||
             existing.billMonth != tx.billMonth ||
             existing.isPaid != tx.isPaid ||
             existing.installmentTotal != tx.installmentTotal ||
-            existing.creditCardId != tx.creditCardId;
+            existing.creditCardId != tx.creditCardId ||
+            existing.accountId != tx.accountId ||
+            (existing.amount - tx.amount).abs() > 0.001;
         if (needsRefresh) {
           final refreshed = existing.copyWith(
             type: tx.type,
+            amount: tx.amount,
             billMonth: tx.billMonth,
             isPaid: tx.isPaid,
             installmentNumber: tx.installmentNumber,
             installmentTotal: tx.installmentTotal,
             creditCardId: tx.creditCardId,
+            accountId: tx.accountId,
           );
           _transactions[existingIdx] = refreshed;
           await repository.saveTransaction(refreshed);
@@ -663,6 +770,9 @@ class LotusStore extends ChangeNotifier {
       transactionsImported: imported,
       skippedDuplicates: skipped,
       warnings: payload.warnings,
+      items: payload.items,
+      diagnostics: payload.diagnostics,
+      investmentsTotal: payload.investmentsTotal,
     );
   }
 
@@ -959,13 +1069,15 @@ class LotusStore extends ChangeNotifier {
   double monthlyTotal(DateTime month, String type) {
     var total = 0.0;
     for (final t in _transactions) {
-      if (t.date.year == month.year &&
-          t.date.month == month.month &&
-          t.type == type) {
-        total += t.amount;
+      if (t.date.year == month.year && t.date.month == month.month) {
+        if (t.type == type) {
+          total += t.amount;
+        } else if (type == 'despesa' && t.isCreditRefund) {
+          total -= t.amount;
+        }
       }
     }
-    return total;
+    return total < 0 ? 0.0 : total;
   }
 
   List<LotusTransaction> latestTransactions([int limit = 5, DateTime? month]) {

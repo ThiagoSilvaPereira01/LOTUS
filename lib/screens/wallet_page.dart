@@ -626,6 +626,18 @@ class _WalletPageState extends State<WalletPage> {
                               fontSize: 12,
                             ),
                           ),
+                          if (acc.linkedInvestmentBalance != null &&
+                              acc.linkedInvestmentBalance! > 0) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Aplicação vinculada: ${hideBalance ? 'R\$ ••••' : LotusFormatters.formatCurrency(acc.linkedInvestmentBalance!)}',
+                              style: TextStyle(
+                                color: p.primary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -973,12 +985,37 @@ class _WalletPageState extends State<WalletPage> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Vence dia ${activeCard.dueDay} · Melhor dia de compra: dia ${activeCard.closingDay >= 28 ? 1 : activeCard.closingDay + 1} · Limite ${LotusFormatters.formatCurrency(activeCard.creditLimit)}',
+                          'Vence ${LotusFormatters.formatShortDate(summary.dueDate)} · Fecha ${LotusFormatters.formatShortDate(summary.closingDate)} · Limite ${LotusFormatters.formatCurrency(activeCard.creditLimit)}',
                           style: TextStyle(
                             color: p.textSecondary,
                             fontSize: 12,
                           ),
                         ),
+                        if (summary.hasOfficialBill) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: <Widget>[
+                              Icon(Icons.verified_rounded,
+                                  size: 13, color: p.primary),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  (summary.calculatedItemsTotal -
+                                                  summary.totalAmount)
+                                              .abs() >
+                                          0.05
+                                      ? 'Total oficial Open Finance (itens listados: ${hideBalance ? 'R\$ ••••' : LotusFormatters.formatCurrency(summary.calculatedItemsTotal)})'
+                                      : 'Total oficial sincronizado via Open Finance',
+                                  style: TextStyle(
+                                    color: p.primary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),

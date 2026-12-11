@@ -27,7 +27,7 @@ class LotusTransaction {
 
   final String id;
 
-  /// "receita", "despesa", "transferencia", or "pagamento_fatura"
+  /// "receita", "despesa", "transferencia", "pagamento_fatura", or "estorno_cartao"
   final String type;
   final double amount;
   final String categoryId;
@@ -54,6 +54,7 @@ class LotusTransaction {
   bool get isExpense => type == 'despesa';
   bool get isTransfer => type == 'transferencia';
   bool get isBillPayment => type == 'pagamento_fatura';
+  bool get isCreditRefund => type == 'estorno_cartao';
   bool get hasCreditCard => creditCardId != null && creditCardId!.isNotEmpty;
   bool get isOpenFinanceSynced => externalId != null && externalId!.isNotEmpty;
 
