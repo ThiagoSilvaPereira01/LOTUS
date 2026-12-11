@@ -17,6 +17,7 @@ class ProfileSheet extends StatefulWidget {
     this.userEmail,
     this.onSignOut,
     this.onOpenLogin,
+    this.embedded = false,
   });
 
   final LotusStore store;
@@ -24,6 +25,7 @@ class ProfileSheet extends StatefulWidget {
   final String? userEmail;
   final VoidCallback? onSignOut;
   final VoidCallback? onOpenLogin;
+  final bool embedded;
 
   static Future<void> show(
     BuildContext context,
@@ -102,7 +104,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
     setState(() => _checkingUpdate = false);
 
     if (info != null && info.hasUpdate) {
-      Navigator.of(context).pop();
+      if (!widget.embedded) Navigator.of(context).pop();
       await showLotusUpdateDialog(context, info);
       return;
     }
@@ -131,49 +133,40 @@ class _ProfileSheetState extends State<ProfileSheet> {
     final themeCtrl = widget.themeController;
     final viewInsets = MediaQuery.viewInsetsOf(context).bottom;
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets),
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.90,
-        ),
-        decoration: BoxDecoration(
-          color: p.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-          border: Border(
-            top: BorderSide(color: p.border),
-            left: BorderSide(color: p.border),
-            right: BorderSide(color: p.border),
+    final content = SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        widget.embedded ? 18 : 12,
+        20,
+        widget.embedded ? 36 : 24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (!widget.embedded) ...<Widget>[
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: p.border,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+          Text(
+            widget.embedded ? 'Conta & Ajustes' : 'Ajustes e Preferências',
+            style: TextStyle(
+              color: p.textPrimary,
+              fontSize: widget.embedded ? 24 : 18,
+              fontWeight: FontWeight.w800,
+              letterSpacing: widget.embedded ? -0.6 : 0,
+            ),
           ),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: p.border,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Ajustes e Preferências',
-                  style: TextStyle(
-                    color: p.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 14),
+          const SizedBox(height: 14),
 
                 // Theme Switcher (Sistema | Claro | Escuro)
                 if (themeCtrl != null) ...<Widget>[
@@ -245,7 +238,13 @@ class _ProfileSheetState extends State<ProfileSheet> {
                       onPressed: () async {
                         await store.setUserName(_nameController.text);
                         if (!context.mounted) return;
-                        Navigator.of(context).pop();
+                        if (widget.embedded) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Nome atualizado!')),
+                          );
+                        } else {
+                          Navigator.of(context).pop();
+                        }
                       },
                       style: FilledButton.styleFrom(
                         backgroundColor: p.primary,
@@ -267,7 +266,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 // Open Finance Card
                 InkWell(
                   onTap: () {
-                    Navigator.of(context).pop();
+                    if (!widget.embedded) Navigator.of(context).pop();
                     OpenFinanceSheet.show(context, store);
                   },
                   borderRadius: BorderRadius.circular(16),
@@ -423,7 +422,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 if (store.isCloudSynced && widget.onSignOut != null) ...<Widget>[
                   OutlinedButton.icon(
                     onPressed: () {
-                      Navigator.of(context).pop();
+                      if (!widget.embedded) Navigator.of(context).pop();
                       widget.onSignOut!();
                     },
                     icon: const Icon(Icons.logout_rounded, size: 17),
@@ -442,7 +441,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                     widget.onOpenLogin != null) ...<Widget>[
                   OutlinedButton.icon(
                     onPressed: () {
-                      Navigator.of(context).pop();
+                      if (!widget.embedded) Navigator.of(context).pop();
                       widget.onOpenLogin!();
                     },
                     icon: const Icon(Icons.cloud_upload_outlined, size: 17),
@@ -462,7 +461,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 // Import bank statement (.OFX / .CSV)
                 OutlinedButton.icon(
                   onPressed: () {
-                    Navigator.of(context).pop();
+                    if (!widget.embedded) Navigator.of(context).pop();
                     ImportStatementSheet.show(context, store);
                   },
                   icon: const Icon(Icons.upload_file_rounded, size: 17),
@@ -482,7 +481,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 OutlinedButton.icon(
                   onPressed: () {
                     final now = DateTime.now();
-                    Navigator.of(context).pop();
+                    if (!widget.embedded) Navigator.of(context).pop();
                     RecurringBillsSheet.show(
                       context,
                       store,
@@ -541,7 +540,15 @@ class _ProfileSheetState extends State<ProfileSheet> {
                         onPressed: () async {
                           await store.seedSampleTransactions();
                           if (!context.mounted) return;
-                          Navigator.of(context).pop();
+                          if (widget.embedded) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Exemplos carregados!'),
+                              ),
+                            );
+                          } else {
+                            Navigator.of(context).pop();
+                          }
                         },
                         icon: const Icon(Icons.auto_awesome_rounded, size: 16),
                         label: const Text('Exemplos'),
@@ -561,7 +568,15 @@ class _ProfileSheetState extends State<ProfileSheet> {
                         onPressed: () async {
                           await store.clearAllTransactions();
                           if (!context.mounted) return;
-                          Navigator.of(context).pop();
+                          if (widget.embedded) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Extrato zerado!'),
+                              ),
+                            );
+                          } else {
+                            Navigator.of(context).pop();
+                          }
                         },
                         icon: const Icon(Icons.delete_sweep_rounded, size: 16),
                         label: const Text('Zerar extrato'),
@@ -581,7 +596,30 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 ),
               ],
             ),
+    );
+
+    if (widget.embedded) {
+      return content;
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: viewInsets),
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.90,
+        ),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          border: Border(
+            top: BorderSide(color: p.border),
+            left: BorderSide(color: p.border),
+            right: BorderSide(color: p.border),
           ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: content,
         ),
       ),
     );

@@ -18,10 +18,12 @@ class WalletPage extends StatefulWidget {
     super.key,
     required this.store,
     this.initialTab = 0,
+    this.onViewAccountTransactions,
   });
 
   final LotusStore store;
   final int initialTab; // 0 = Contas, 1 = Cartões
+  final ValueChanged<String>? onViewAccountTransactions;
 
   @override
   State<WalletPage> createState() => _WalletPageState();
@@ -37,6 +39,225 @@ class _WalletPageState extends State<WalletPage> {
   void initState() {
     super.initState();
     _section = widget.initialTab;
+  }
+
+  Future<void> _showAccountActions(AccountBalanceSummary item) async {
+    final acc = item.account;
+    final store = widget.store;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final p = ctx.lotus;
+        return Container(
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border.all(color: p.border),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.border,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: <Widget>[
+                      Text(acc.icon, style: const TextStyle(fontSize: 22)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              acc.name,
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              'Saldo atual: ${LotusFormatters.formatCurrency(item.balance)}',
+                              style: TextStyle(
+                                color: p.textSecondary,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  ListTile(
+                    leading: Icon(Icons.tune_rounded, color: p.primary),
+                    title: Text(
+                      'Ajustar saldo real',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Alinhar com o saldo exato do seu banco hoje',
+                      style: TextStyle(color: p.textSecondary, fontSize: 12),
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _showAdjustBalanceDialog(item);
+                    },
+                  ),
+                  if (widget.onViewAccountTransactions != null)
+                    ListTile(
+                      leading:
+                          Icon(Icons.receipt_long_rounded, color: p.accent),
+                      title: Text(
+                        'Ver extrato desta conta',
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.onViewAccountTransactions!(acc.id);
+                      },
+                    ),
+                  ListTile(
+                    leading:
+                        Icon(Icons.swap_horiz_rounded, color: p.textSecondary),
+                    title: Text(
+                      'Transferir entre contas',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      AddTransactionBottomSheet.show(
+                        context,
+                        store,
+                        initialType: 'transferencia',
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(Icons.edit_outlined, color: p.textSecondary),
+                    title: Text(
+                      'Editar ou excluir conta',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      AddEditAccountSheet.show(context, store, existing: acc);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showAdjustBalanceDialog(AccountBalanceSummary item) async {
+    final controller = TextEditingController(
+      text: item.balance.toStringAsFixed(2).replaceAll('.', ','),
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final p = ctx.lotus;
+        return AlertDialog(
+          title: Text(
+            'Ajustar saldo — ${item.account.name}',
+            style: TextStyle(
+              color: p.textPrimary,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'Informe o saldo exato que aparece no app do banco agora:',
+                style: TextStyle(color: p.textSecondary, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                  signed: true,
+                ),
+                style: TextStyle(
+                  color: p.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: LotusColors.tabularFigures,
+                ),
+                decoration: const InputDecoration(
+                  prefixText: 'R\$ ',
+                  labelText: 'Saldo real atual',
+                ),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: p.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Atualizar saldo'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) {
+      controller.dispose();
+      return;
+    }
+    final nextBal = LotusFormatters.parseAmount(controller.text);
+    controller.dispose();
+    await widget.store.adjustAccountBalance(item.account.id, nextBal);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Saldo de ${item.account.name} atualizado para ${LotusFormatters.formatCurrency(nextBal)}!',
+        ),
+      ),
+    );
   }
 
   Future<void> _payBillDialog(CreditCardBillSummary summary) async {
@@ -337,8 +558,7 @@ class _WalletPageState extends State<WalletPage> {
               border: Border.all(color: p.border),
             ),
             child: InkWell(
-              onTap: () =>
-                  AddEditAccountSheet.show(context, store, existing: acc),
+              onTap: () => _showAccountActions(item),
               borderRadius: BorderRadius.circular(18),
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -490,17 +710,30 @@ class _WalletPageState extends State<WalletPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // Top action row
+        // Top action row + Open Bills Total
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
-            Text(
-              'Meus cartões',
-              style: TextStyle(
-                color: p.textPrimary,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Meus cartões',
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  'Total em faturas abertas: ${hideBalance ? 'R\$ ••••' : LotusFormatters.formatCurrency(store.totalOpenCreditBills)}',
+                  style: TextStyle(
+                    color: p.textSecondary,
+                    fontSize: 12,
+                    fontFeatures: LotusColors.tabularFigures,
+                  ),
+                ),
+              ],
             ),
             TextButton.icon(
               onPressed: () => AddEditCreditCardSheet.show(context, store),
@@ -740,7 +973,7 @@ class _WalletPageState extends State<WalletPage> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Vencimento: ${LotusFormatters.formatShortDate(summary.dueDate)} · Limite ${LotusFormatters.formatCurrency(activeCard.creditLimit)}',
+                          'Vence dia ${activeCard.dueDay} · Melhor dia de compra: dia ${activeCard.closingDay >= 28 ? 1 : activeCard.closingDay + 1} · Limite ${LotusFormatters.formatCurrency(activeCard.creditLimit)}',
                           style: TextStyle(
                             color: p.textSecondary,
                             fontSize: 12,

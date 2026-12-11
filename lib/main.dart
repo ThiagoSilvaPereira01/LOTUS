@@ -168,21 +168,36 @@ class _LotusAuthGateState extends State<LotusAuthGate> {
   Future<void> _bootCloudStore(User user) async {
     if (_activeStore != null && _activeUid == user.uid) return;
     setState(() => _loadingStore = true);
-    final store = LotusStore(
-      repository: FirestoreLotusRepository(uid: user.uid),
-      prefs: widget.prefs,
-    );
-    await store.init();
-    final displayName = user.displayName;
-    if (displayName != null && displayName.trim().isNotEmpty) {
-      await store.setUserName(displayName);
+    try {
+      final store = LotusStore(
+        repository: FirestoreLotusRepository(uid: user.uid),
+        prefs: widget.prefs,
+      );
+      await store.init();
+      final displayName = user.displayName;
+      if (displayName != null && displayName.trim().isNotEmpty) {
+        await store.setUserName(displayName);
+      }
+      if (!mounted) return;
+      setState(() {
+        _activeStore = store;
+        _activeUid = user.uid;
+        _loadingStore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      final fallback = LotusStore(
+        repository: LocalLotusRepository(widget.prefs),
+        prefs: widget.prefs,
+      );
+      await fallback.init();
+      if (!mounted) return;
+      setState(() {
+        _activeStore = fallback;
+        _activeUid = user.uid;
+        _loadingStore = false;
+      });
     }
-    if (!mounted) return;
-    setState(() {
-      _activeStore = store;
-      _activeUid = user.uid;
-      _loadingStore = false;
-    });
   }
 
   Future<void> _enterLocalMode() async {
@@ -309,6 +324,7 @@ class LotusShell extends StatefulWidget {
 class _LotusShellState extends State<LotusShell> {
   int _currentIndex = 0;
   int _walletInitialTab = 0;
+  String _transactionsAccountFilter = 'todas';
 
   @override
   void initState() {
@@ -353,29 +369,47 @@ class _LotusShellState extends State<LotusShell> {
           key: ValueKey<String>('wallet_$_walletInitialTab'),
           store: widget.store,
           initialTab: _walletInitialTab,
+          onViewAccountTransactions: (accountId) => setState(() {
+            _transactionsAccountFilter = accountId;
+            _currentIndex = 2;
+          }),
         );
       case 2:
         return TransactionsPage(
-          key: const ValueKey<int>(2),
+          key: ValueKey<String>('tx_$_transactionsAccountFilter'),
           store: widget.store,
+          initialAccountId: _transactionsAccountFilter,
         );
       case 3:
         return BudgetsPage(
           key: const ValueKey<int>(3),
           store: widget.store,
         );
+      case 4:
+        return ProfileSheet(
+          key: const ValueKey<int>(4),
+          store: widget.store,
+          themeController: widget.themeController,
+          userEmail: widget.userEmail,
+          onSignOut: widget.onSignOut,
+          onOpenLogin: widget.onOpenLogin,
+          embedded: true,
+        );
       case 0:
       default:
         return HomePage(
           key: const ValueKey<int>(0),
           store: widget.store,
-          onViewAllTransactions: () => setState(() => _currentIndex = 2),
+          onViewAllTransactions: () => setState(() {
+            _transactionsAccountFilter = 'todas';
+            _currentIndex = 2;
+          }),
           onOpenWallet: (tab) => setState(() {
             _walletInitialTab = tab;
             _currentIndex = 1;
           }),
           onToggleTheme: _toggleTheme,
-          onOpenProfile: _openProfile,
+          onOpenProfile: () => setState(() => _currentIndex = 4),
         );
     }
   }
@@ -425,10 +459,25 @@ class _LotusShellState extends State<LotusShell> {
             bottom: false,
             child: animatedPage,
           ),
+          floatingActionButton: _currentIndex == 4
+              ? null
+              : FloatingActionButton(
+                  onPressed: _openQuickAdd,
+                  backgroundColor: p.primary,
+                  foregroundColor: Colors.white,
+                  elevation: 4,
+                  tooltip: 'Novo lançamento',
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: const Icon(Icons.add_rounded, size: 26),
+                ),
           bottomNavigationBar: LotusNavBar(
             currentIndex: _currentIndex,
-            onSelectTab: (index) => setState(() => _currentIndex = index),
-            onQuickAdd: _openQuickAdd,
+            onSelectTab: (index) => setState(() {
+              if (index == 2) _transactionsAccountFilter = 'todas';
+              _currentIndex = index;
+            }),
           ),
         );
       },

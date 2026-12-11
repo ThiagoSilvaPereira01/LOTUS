@@ -97,10 +97,12 @@ class LotusStore extends ChangeNotifier {
   LotusStore({
     required this.repository,
     required this.prefs,
+    this.autoSeedDemo = false,
   });
 
   final LotusRepository repository;
   final SharedPreferences prefs;
+  final bool autoSeedDemo;
 
   static const String _hideBalanceKey = 'lotus_hide_balance';
   static const String _userNameKey = 'lotus_user_name';
@@ -145,28 +147,34 @@ class LotusStore extends ChangeNotifier {
     _goals = await repository.loadGoals();
 
     if (_accounts.isEmpty) {
-      await _seedDefaultAccounts();
+      if (autoSeedDemo) {
+        await _seedDefaultAccounts();
+      } else {
+        await _seedMinimalCleanAccount();
+      }
     }
     if (_categories.isEmpty) {
       await _seedDefaultCategories();
     }
 
-    final cardsSeeded = prefs.getBool(_cardsSeededKey) ?? false;
-    if (!cardsSeeded && _creditCards.isEmpty) {
-      await _seedDefaultCreditCards();
-      await prefs.setBool(_cardsSeededKey, true);
-    }
+    if (autoSeedDemo) {
+      final cardsSeeded = prefs.getBool(_cardsSeededKey) ?? false;
+      if (!cardsSeeded && _creditCards.isEmpty) {
+        await _seedDefaultCreditCards();
+        await prefs.setBool(_cardsSeededKey, true);
+      }
 
-    final alreadySeeded = prefs.getBool(_seededKey) ?? false;
-    if (!alreadySeeded && _transactions.isEmpty) {
-      await seedSampleTransactions();
-      await prefs.setBool(_seededKey, true);
-    }
+      final alreadySeeded = prefs.getBool(_seededKey) ?? false;
+      if (!alreadySeeded && _transactions.isEmpty) {
+        await seedSampleTransactions();
+        await prefs.setBool(_seededKey, true);
+      }
 
-    final goalsSeeded = prefs.getBool(_goalsSeededKey) ?? false;
-    if (!goalsSeeded && _goals.isEmpty) {
-      await _seedDefaultGoals();
-      await prefs.setBool(_goalsSeededKey, true);
+      final goalsSeeded = prefs.getBool(_goalsSeededKey) ?? false;
+      if (!goalsSeeded && _goals.isEmpty) {
+        await _seedDefaultGoals();
+        await prefs.setBool(_goalsSeededKey, true);
+      }
     }
 
     _sortTransactions();
@@ -277,6 +285,27 @@ class LotusStore extends ChangeNotifier {
     notifyListeners();
     await repository.deleteAccount(accountId);
     return true;
+  }
+
+  /// Reconciles an account so its displayed balance equals [realBalance]
+  /// exactly by adjusting `initialBalance` (and clearing stale externalBalance
+  /// if overridden manually).
+  Future<void> adjustAccountBalance(
+    String accountId,
+    double realBalance,
+  ) async {
+    final idx = _accounts.indexWhere((a) => a.id == accountId);
+    if (idx < 0) return;
+    final acc = _accounts[idx];
+    final currentDisplayed = balanceForAccount(accountId);
+    final diff = realBalance - currentDisplayed;
+    final updated = acc.copyWith(
+      initialBalance: acc.initialBalance + diff,
+      clearExternalBalance: true,
+    );
+    _accounts[idx] = updated;
+    notifyListeners();
+    await repository.saveAccount(updated);
   }
 
   /// Creates an internal transfer between two accounts without inflating
@@ -1180,6 +1209,19 @@ class LotusStore extends ChangeNotifier {
   // -------------------------
   // Initial Seeding
   // -------------------------
+
+  Future<void> _seedMinimalCleanAccount() async {
+    const clean = LotusAccount(
+      id: 'acc_main',
+      name: 'Carteira',
+      icon: '💵',
+      color: Color(0xFF10B981),
+      accountType: 'wallet',
+      institution: 'Carteira',
+    );
+    _accounts = <LotusAccount>[clean];
+    await repository.saveAccount(clean);
+  }
 
   Future<void> _seedDefaultAccounts() async {
     const defaults = <LotusAccount>[

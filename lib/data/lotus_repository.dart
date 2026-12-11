@@ -281,10 +281,14 @@ class FirestoreLotusRepository implements LotusRepository {
 
   @override
   Future<List<LotusCreditCard>> loadCreditCards() async {
-    final snap = await _creditCardsCol.get();
-    return snap.docs
-        .map((doc) => LotusCreditCard.fromMap(doc.data(), docId: doc.id))
-        .toList();
+    try {
+      final snap = await _creditCardsCol.get();
+      return snap.docs
+          .map((doc) => LotusCreditCard.fromMap(doc.data(), docId: doc.id))
+          .toList();
+    } catch (_) {
+      return <LotusCreditCard>[];
+    }
   }
 
   @override

@@ -16,9 +16,11 @@ class TransactionsPage extends StatefulWidget {
   const TransactionsPage({
     super.key,
     required this.store,
+    this.initialAccountId = 'todas',
   });
 
   final LotusStore store;
+  final String initialAccountId;
 
   @override
   State<TransactionsPage> createState() => _TransactionsPageState();
@@ -30,8 +32,14 @@ class _TransactionsPageState extends State<TransactionsPage> {
   DateTime _filterMonth = DateTime(DateTime.now().year, DateTime.now().month);
   String _filterType = 'todos';
   String _filterCategory = 'Todas';
-  String _filterAccountId = 'todas';
+  late String _filterAccountId;
   String _searchQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _filterAccountId = widget.initialAccountId;
+  }
 
   @override
   void dispose() {

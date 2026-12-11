@@ -82,6 +82,7 @@ void main() {
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
     await store.clearAllTransactions();
@@ -131,6 +132,7 @@ void main() {
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
 
@@ -161,6 +163,7 @@ void main() {
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
 
@@ -282,6 +285,7 @@ void main() {
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
 
@@ -328,6 +332,7 @@ void main() {
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
     await store.clearAllTransactions();
@@ -438,6 +443,7 @@ RELEASE_DATE;TRANSACTION_TYPE;DESCRIPTION;TRANSACTION_NET_AMOUNT
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
     await store.clearAllTransactions();
@@ -836,6 +842,7 @@ Extrato de Conta Corrente
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
     await store.clearAllTransactions();
@@ -908,6 +915,7 @@ Extrato de Conta Corrente
     final store = LotusStore(
       repository: LocalLotusRepository(prefs),
       prefs: prefs,
+      autoSeedDemo: true,
     );
     await store.init();
     await store.clearAllTransactions();
@@ -1026,5 +1034,28 @@ Extrato de Conta Corrente
     final secondSync = await store.syncWithPluggy(service);
     expect(secondSync.transactionsImported, 0);
     expect(secondSync.skippedDuplicates, 2);
+  });
+
+  test('New accounts start 100% clean by default and support real balance reconciliation',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+
+    // Clean start: 1 default Carteira account, zero fake transactions/cards/goals
+    expect(store.accounts.length, 1);
+    expect(store.accounts.first.name, 'Carteira');
+    expect(store.transactions, isEmpty);
+    expect(store.creditCards, isEmpty);
+    expect(store.goals, isEmpty);
+
+    // Adjust real balance to R$ 1.245,80
+    await store.adjustAccountBalance(store.accounts.first.id, 1245.80);
+    expect(store.balanceForAccount(store.accounts.first.id), closeTo(1245.80, 0.01));
+    expect(store.totalBalance, closeTo(1245.80, 0.01));
   });
 }

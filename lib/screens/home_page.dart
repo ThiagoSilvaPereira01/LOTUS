@@ -116,19 +116,6 @@ class _HomePageState extends State<HomePage> {
                         const BoxConstraints(minWidth: 36, minHeight: 36),
                     padding: EdgeInsets.zero,
                   ),
-                if (!isWide && widget.onOpenProfile != null)
-                  IconButton(
-                    onPressed: widget.onOpenProfile,
-                    icon: Icon(
-                      Icons.tune_rounded,
-                      size: 20,
-                      color: p.textSecondary,
-                    ),
-                    tooltip: 'Ajustes',
-                    constraints:
-                        const BoxConstraints(minWidth: 36, minHeight: 36),
-                    padding: EdgeInsets.zero,
-                  ),
                 const SizedBox(width: 4),
                 MonthSelector(
                   selectedMonth: _selectedMonth,

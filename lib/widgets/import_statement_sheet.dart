@@ -397,7 +397,7 @@ class _ImportStatementSheetState extends State<ImportStatementSheet> {
                           await Clipboard.setData(
                             ClipboardData(text: _diagnosticSample!),
                           );
-                          if (!mounted) return;
+                          if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               behavior: SnackBarBehavior.floating,

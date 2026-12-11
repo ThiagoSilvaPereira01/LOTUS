@@ -3,19 +3,17 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/lotus_theme.dart';
 import 'lotus_logo.dart';
 
-/// Modern fintech 4-tab bottom navigation bar with central quick-add action
-/// adapting cleanly to Light and Dark themes.
+/// Modern fintech 5-tab bottom navigation bar putting Conta/Ajustes cleanly at
+/// thumb reach along the bottom (Início, Carteira, Extrato, Limites, Conta).
 class LotusNavBar extends StatelessWidget {
   const LotusNavBar({
     super.key,
     required this.currentIndex,
     required this.onSelectTab,
-    required this.onQuickAdd,
   });
 
   final int currentIndex;
   final ValueChanged<int> onSelectTab;
-  final VoidCallback onQuickAdd;
 
   @override
   Widget build(BuildContext context) {
@@ -23,8 +21,8 @@ class LotusNavBar extends StatelessWidget {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Container(
-      height: 66 + bottomInset,
-      padding: EdgeInsets.only(bottom: bottomInset, left: 8, right: 8),
+      height: 64 + bottomInset,
+      padding: EdgeInsets.only(bottom: bottomInset, left: 6, right: 6),
       decoration: BoxDecoration(
         color: p.surface,
         border: Border(
@@ -58,39 +56,6 @@ class LotusNavBar extends StatelessWidget {
               onTap: () => onSelectTab(1),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Tooltip(
-              message: 'Novo lançamento',
-              child: GestureDetector(
-                onTap: onQuickAdd,
-                child: Container(
-                  width: 50,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: <Color>[p.primaryBright, p.primaryDeep],
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: <BoxShadow>[
-                      BoxShadow(
-                        color: p.primary.withValues(alpha: 0.35),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: const Icon(
-                    Icons.add_rounded,
-                    color: Colors.white,
-                    size: 24,
-                  ),
-                ),
-              ),
-            ),
-          ),
           Expanded(
             child: _TabButton(
               icon: Icons.receipt_long_outlined,
@@ -107,6 +72,15 @@ class LotusNavBar extends StatelessWidget {
               label: 'Limites',
               active: currentIndex == 3,
               onTap: () => onSelectTab(3),
+            ),
+          ),
+          Expanded(
+            child: _TabButton(
+              icon: Icons.person_outline_rounded,
+              activeIcon: Icons.person_rounded,
+              label: 'Conta',
+              active: currentIndex == 4,
+              onTap: () => onSelectTab(4),
             ),
           ),
         ],
@@ -240,6 +214,12 @@ class LotusTopBar extends StatelessWidget {
                   label: 'Limites',
                   active: currentIndex == 3,
                   onTap: () => onSelectTab(3),
+                ),
+                const SizedBox(width: 20),
+                _TopNavLink(
+                  label: 'Conta',
+                  active: currentIndex == 4,
+                  onTap: () => onSelectTab(4),
                 ),
                 const Spacer(),
                 IconButton(
