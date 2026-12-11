@@ -237,8 +237,9 @@ exports.pluggySync = onRequest(
             }
           }
 
-          // Fetch transactions: use standard /transactions first (works on all plans),
-          // falling back to /v2/transactions if needed, with pagination (up to 3 pages).
+          // Fetch transactions via Pluggy v2 cursor API:
+          // /v2/transactions supports `accountId`, `dateFrom`, and `next` cursor
+          // (it rejects legacy `from`, `page`, and `pageSize` with HTTP 400).
           const seenAccTxIds = new Set();
           const pushTx = (tx, fallbackBillId = null) => {
             if (!tx || !tx.id || seenAccTxIds.has(tx.id)) return;
@@ -253,55 +254,31 @@ exports.pluggySync = onRequest(
             });
           };
 
-          let fetchedAny = false;
-          for (let page = 1; page <= 3; page++) {
-            let txRes = await fetch(
-              `${PLUGGY_BASE}/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100&page=${page}`,
-              { headers }
-            );
-            if (!txRes.ok && page === 1) {
+          let nextUrl = `${PLUGGY_BASE}/v2/transactions?accountId=${encodeURIComponent(acc.id)}&dateFrom=${fromDate}`;
+          for (let page = 0; page < 4 && nextUrl; page++) {
+            const txRes = await fetch(nextUrl, { headers });
+            if (!txRes.ok) {
+              const errText = await txRes.text();
               console.log(
-                '[pluggySync] /transactions status',
+                '[pluggySync] /v2/transactions error',
                 acc.id,
-                txRes.status
+                txRes.status,
+                errText.slice(0, 200)
               );
-              txRes = await fetch(
-                `${PLUGGY_BASE}/v2/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100`,
-                { headers }
-              );
-              if (!txRes.ok) {
-                console.log(
-                  '[pluggySync] /v2/transactions status',
-                  acc.id,
-                  txRes.status
-                );
-                break;
-              }
+              break;
             }
-            if (!txRes.ok) break;
             const txData = await txRes.json();
             const results = txData.results || [];
-            if (results.length > 0) fetchedAny = true;
             for (const tx of results) {
               pushTx(tx);
             }
-            const totalPages = Number(txData.totalPages || 1);
-            if (page >= totalPages || results.length < 100) break;
-          }
-
-          // Fallback for credit cards where transactions are only returned per billId
-          if (isCredit && !fetchedAny && accountBills.length > 0) {
-            for (const b of accountBills.slice(0, 4)) {
-              const bTxRes = await fetch(
-                `${PLUGGY_BASE}/transactions?accountId=${encodeURIComponent(acc.id)}&billId=${encodeURIComponent(b.id)}&pageSize=100`,
-                { headers }
-              );
-              if (bTxRes.ok) {
-                const bTxData = await bTxRes.json();
-                for (const tx of bTxData.results || []) {
-                  pushTx(tx, b.id);
-                }
-              }
+            const nextQuery = txData.next;
+            if (typeof nextQuery === 'string' && nextQuery.length > 0) {
+              nextUrl = nextQuery.startsWith('http')
+                ? nextQuery
+                : `${PLUGGY_BASE}/v2/transactions${nextQuery.startsWith('?') ? nextQuery : `?${nextQuery}`}`;
+            } else {
+              nextUrl = null;
             }
           }
 

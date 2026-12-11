@@ -799,17 +799,11 @@ class PluggyOpenFinanceService {
       'Accept': 'application/json',
     };
 
-    // Try v2 cursor endpoint first, fallback to legacy /transactions if needed.
-    var uri = Uri.parse(
-      '$baseUrl/v2/transactions?accountId=$accountId&from=$fromDate&pageSize=100',
+    // Pluggy v2 cursor endpoint uses `accountId` + `dateFrom` (no `pageSize`/`from`).
+    final uri = Uri.parse(
+      '$baseUrl/v2/transactions?accountId=$accountId&dateFrom=$fromDate',
     );
-    var res = await _client.get(uri, headers: headers);
-    if (res.statusCode == 404) {
-      uri = Uri.parse(
-        '$baseUrl/transactions?accountId=$accountId&from=$fromDate&pageSize=100',
-      );
-      res = await _client.get(uri, headers: headers);
-    }
+    final res = await _client.get(uri, headers: headers);
 
     if (res.statusCode < 200 || res.statusCode >= 300) {
       return <Map<String, dynamic>>[];
