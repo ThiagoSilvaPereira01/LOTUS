@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Versão da release (ex: v1.1.1)'
+        description: 'Versão da release (ex: v2.1.3)'
         required: true
-        default: 'v1.1.1'
+        default: 'v2.1.3'
 
 permissions:
   contents: write
@@ -23,6 +23,49 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Set up Gradle (cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Maven Central mirror (avoid HTTP 429)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def googleMirror = new URI("https://maven-central.storage-download.googleapis.com/maven2/")
+
+          def redirectMavenCentral = { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                  def urlStr = repo.url.toString()
+                  if (urlStr.startsWith("https://repo.maven.apache.org/maven2") ||
+                      urlStr.startsWith("http://repo.maven.apache.org/maven2") ||
+                      urlStr.startsWith("https://repo1.maven.org/maven2")) {
+                      repo.setUrl(googleMirror)
+                  }
+              }
+          }
+
+          beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      maven {
+                          name = "GoogleMavenCentralMirror"
+                          url = googleMirror
+                      }
+                      google()
+                      gradlePluginPortal()
+                      mavenCentral()
+                  }
+              }
+              settings.pluginManagement.repositories.all(redirectMavenCentral)
+              settings.dependencyResolutionManagement.repositories.all(redirectMavenCentral)
+          }
+
+          allprojects {
+              buildscript.repositories.all(redirectMavenCentral)
+              repositories.all(redirectMavenCentral)
+          }
+          EOF
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -48,7 +91,19 @@ jobs:
           flutter test
 
       - name: Build Android APK (release)
-        run: flutter build apk --release
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "=== Build attempt $attempt/3 ==="
+            if flutter build apk --release; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Build failed (possible transient Maven rate limit); waiting 20s before retry..."
+              sleep 20
+            fi
+          done
+          exit 1
 
       - name: Prepare versioned APK artifact
         shell: bash
