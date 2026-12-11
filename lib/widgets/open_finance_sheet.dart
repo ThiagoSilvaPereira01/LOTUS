@@ -158,6 +158,34 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
     }
   }
 
+  Future<void> _cleanAndResyncFromBackend() async {
+    setState(() {
+      _isBusy = true;
+      _statusMessage = 'Limpando lançamentos antigos e resincronizando...';
+      _statusIsError = false;
+    });
+    try {
+      await widget.store.clearAllTransactions();
+      final result = await widget.store.syncWithPluggyBackend(_service);
+      final updated = _service.loadConfig();
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _lastSyncedAt = updated.lastSyncedAt;
+        _statusMessage =
+            'Extrato limpo e sincronizado! ${result.accountsSynced} conta(s), ${result.cardsSynced} cartão(ões) e ${result.transactionsImported} lançamento(s) reais.';
+        _statusIsError = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _statusMessage = e.toString().replaceFirst('Exception: ', '');
+        _statusIsError = true;
+      });
+    }
+  }
+
   // --- Advanced Local Keys Fallback ---
 
   Future<void> _saveLocalConfig() async {
@@ -369,6 +397,20 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton.icon(
+                        onPressed: _isBusy ? null : _cleanAndResyncFromBackend,
+                        icon: Icon(Icons.cleaning_services_outlined,
+                            size: 15, color: p.textSecondary),
+                        label: Text(
+                          'Limpar dados antigos e resincronizar do zero',
+                          style: TextStyle(
+                            color: p.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),

@@ -580,19 +580,47 @@ class LotusStore extends ChangeNotifier {
     }
 
     var imported = 0;
+    var skipped = payload.skippedDuplicates;
+    var changed = false;
+
     for (final tx in payload.transactions) {
-      final exists = _transactions.any(
+      final existingIdx = _transactions.indexWhere(
         (existing) =>
             existing.id == tx.id ||
             (tx.externalId != null && existing.externalId == tx.externalId),
       );
-      if (exists) continue;
+      if (existingIdx >= 0) {
+        // Refresh metadata (billMonth, isPaid, type, installments) in place
+        // without creating duplicates so fixes apply automatically on resync!
+        final existing = _transactions[existingIdx];
+        final needsRefresh = existing.type != tx.type ||
+            existing.billMonth != tx.billMonth ||
+            existing.isPaid != tx.isPaid ||
+            existing.installmentTotal != tx.installmentTotal ||
+            existing.creditCardId != tx.creditCardId;
+        if (needsRefresh) {
+          final refreshed = existing.copyWith(
+            type: tx.type,
+            billMonth: tx.billMonth,
+            isPaid: tx.isPaid,
+            installmentNumber: tx.installmentNumber,
+            installmentTotal: tx.installmentTotal,
+            creditCardId: tx.creditCardId,
+          );
+          _transactions[existingIdx] = refreshed;
+          await repository.saveTransaction(refreshed);
+          changed = true;
+        }
+        skipped++;
+        continue;
+      }
       _transactions.insert(0, tx);
       await repository.saveTransaction(tx);
       imported++;
+      changed = true;
     }
 
-    if (imported > 0) {
+    if (changed) {
       _sortTransactions();
       notifyListeners();
     }
@@ -602,7 +630,7 @@ class LotusStore extends ChangeNotifier {
       accountsSynced: payload.accounts.length,
       cardsSynced: payload.creditCards.length,
       transactionsImported: imported,
-      skippedDuplicates: payload.skippedDuplicates,
+      skippedDuplicates: skipped,
       warnings: payload.warnings,
     );
   }

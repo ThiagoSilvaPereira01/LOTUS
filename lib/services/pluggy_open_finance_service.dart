@@ -217,17 +217,26 @@ class PluggyOpenFinanceService {
         .map((e) => e.toString())
         .toList();
 
-    // Map official Pluggy billId -> invoice month ("YYYY-MM") using bill dueDate
+    // Map official Pluggy billId -> invoice month ("YYYY-MM") & paid status
     final billMonthByBillId = <String, String>{};
+    final paidBillIds = <String>{};
+    final now = DateTime.now();
+    final startOfCurrentMonth = DateTime(now.year, now.month, 1);
+
     for (final entry in rawBills) {
       if (entry is! Map) continue;
       final b = Map<String, dynamic>.from(entry);
       final bid = b['id'] as String? ?? '';
       final dueRaw = b['dueDate'] as String?;
       final due = dueRaw != null ? DateTime.tryParse(dueRaw) : null;
+      final payments = b['payments'];
+      final hasPayments = payments is List && payments.isNotEmpty;
       if (bid.isNotEmpty && due != null) {
-        billMonthByBillId[bid] =
-            LotusCreditCard.billMonthKey(DateTime(due.year, due.month, 1));
+        final billMonthDate = DateTime(due.year, due.month, 1);
+        billMonthByBillId[bid] = LotusCreditCard.billMonthKey(billMonthDate);
+        if (hasPayments || billMonthDate.isBefore(startOfCurrentMonth)) {
+          paidBillIds.add(bid);
+        }
       }
     }
 
@@ -318,16 +327,22 @@ class PluggyOpenFinanceService {
               (a) => a != null && a.externalId == extAccId,
               orElse: () => null,
             );
+        final accTypeKey = subtype.contains('SAVINGS')
+            ? 'savings'
+            : (type == 'INVESTMENT' ? 'investment' : 'checking');
+        final prettyName = _formatBankAccountName(
+          rawName: name,
+          institution: institution,
+          accountType: accTypeKey,
+        );
         final account = LotusAccount(
           id: matchedAcc?.id ?? 'acc_of_$extAccId',
-          name: name.isNotEmpty ? name : institution,
+          name: prettyName,
           icon:
-              matchedAcc?.icon ?? (subtype.contains('SAVINGS') ? '🐷' : '🏦'),
+              matchedAcc?.icon ?? (accTypeKey == 'savings' ? '🐷' : '🏦'),
           color: matchedAcc?.color ?? bankColor,
           initialBalance: matchedAcc?.initialBalance ?? balance,
-          accountType: subtype.contains('SAVINGS')
-              ? 'savings'
-              : (type == 'INVESTMENT' ? 'investment' : 'checking'),
+          accountType: accTypeKey,
           institution: institution,
           includeInTotal: matchedAcc?.includeInTotal ?? true,
           externalId: extAccId,
@@ -340,20 +355,11 @@ class PluggyOpenFinanceService {
       }
     }
 
-    final existingExternalTxIds = existingTransactions
-        .map((t) => t.externalId)
-        .whereType<String>()
-        .toSet();
     final newTransactions = <LotusTransaction>[];
     var skippedDuplicates = 0;
 
     for (final entry in rawTxs) {
       final rawTx = Map<String, dynamic>.from(entry as Map);
-      final txId = rawTx['id'] as String? ?? '';
-      if (txId.isNotEmpty && existingExternalTxIds.contains(txId)) {
-        skippedDuplicates++;
-        continue;
-      }
       final extAccId = rawTx['pluggyAccountId'] as String? ?? '';
       final card = cardByExtId[extAccId];
       final bankAcc = accountByExtId[extAccId];
@@ -367,9 +373,9 @@ class PluggyOpenFinanceService {
         creditCard: card,
         categories: categories,
         billMonthByBillId: billMonthByBillId,
+        paidBillIds: paidBillIds,
       );
       if (mapped != null) {
-        if (txId.isNotEmpty) existingExternalTxIds.add(txId);
         newTransactions.add(mapped);
       }
     }
@@ -820,20 +826,41 @@ class PluggyOpenFinanceService {
     required LotusCreditCard? creditCard,
     required List<LotusCategory> categories,
     Map<String, String> billMonthByBillId = const <String, String>{},
+    Set<String> paidBillIds = const <String>{},
   }) {
     final rawAmount = (rawTx['amount'] as num?)?.toDouble() ?? 0.0;
     if (rawAmount == 0) return null;
-
-    final rawType = (rawTx['type'] as String? ?? '').toUpperCase();
-    final isExpense = creditCard != null
-        ? (rawType != 'CREDIT' && rawAmount > 0 || rawAmount < 0)
-        : (rawType == 'DEBIT' || rawAmount < 0);
-    final txType = isExpense ? 'despesa' : 'receita';
 
     final description = (rawTx['description'] as String? ??
             rawTx['descriptionRaw'] as String? ??
             'Lançamento Open Finance')
         .trim();
+    final lowerDesc = description.toLowerCase();
+    final rawType = (rawTx['type'] as String? ?? '').toUpperCase();
+
+    // Pluggy Open Finance convention:
+    // - CREDIT CARD accounts: DEBIT = purchase (expense), CREDIT = bill payment or refund.
+    //   Skip bill payments on the card side so they never double-count as purchases or income!
+    // - BANK accounts: DEBIT (or negative amount) = expense, CREDIT = income.
+    final bool isExpense;
+    if (creditCard != null) {
+      if (rawType == 'CREDIT') {
+        final isBillPaymentCredit = lowerDesc.contains('pagto') ||
+            lowerDesc.contains('pagamento') ||
+            lowerDesc.contains('pgto') ||
+            lowerDesc.contains('fatura') ||
+            lowerDesc.contains('deb aut') ||
+            lowerDesc.contains('débito automático');
+        if (isBillPaymentCredit) return null;
+        isExpense = false; // Real refund / estorno
+      } else {
+        isExpense = true;
+      }
+    } else {
+      isExpense = rawType == 'DEBIT' || (rawType.isEmpty && rawAmount < 0);
+    }
+
+    final txType = isExpense ? 'despesa' : 'receita';
     final dateRaw = rawTx['date'] as String?;
     final date = (dateRaw != null ? DateTime.tryParse(dateRaw) : null) ??
         DateTime.now();
@@ -859,7 +886,7 @@ class PluggyOpenFinanceService {
                     .contains('PIX') ==
                 true
             ? 'Pix'
-            : (description.toLowerCase().contains('pix') ? 'Pix' : 'Débito'));
+            : (lowerDesc.contains('pix') ? 'Pix' : 'Débito'));
 
     final billMonth = creditCard != null
         ? (billId != null && billMonthByBillId.containsKey(billId)
@@ -868,6 +895,17 @@ class PluggyOpenFinanceService {
                 creditCard.invoiceMonthForPurchase(date),
               ))
         : null;
+
+    final now = DateTime.now();
+    final isPastMonthBill = creditCard != null &&
+        (billId != null && paidBillIds.contains(billId) ||
+            (billMonth != null &&
+                billMonth.compareTo(
+                      LotusCreditCard.billMonthKey(
+                        DateTime(now.year, now.month, 1),
+                      ),
+                    ) <
+                    0));
 
     return LotusTransaction(
       id: extId != null && extId.isNotEmpty
@@ -891,8 +929,27 @@ class PluggyOpenFinanceService {
       creditCardId: creditCard?.id,
       billMonth: billMonth,
       externalId: extId,
-      isPaid: creditCard == null,
+      isPaid: creditCard == null || isPastMonthBill,
     );
+  }
+
+  static String _formatBankAccountName({
+    required String rawName,
+    required String institution,
+    required String accountType,
+  }) {
+    final base = rawName.isNotEmpty ? rawName : institution;
+    final lower = base.toLowerCase();
+    if (accountType == 'savings' && !lower.contains('poupan')) {
+      return '$base (Poupança)';
+    }
+    if (accountType == 'checking' && !lower.contains('corrente')) {
+      return '$base (Corrente)';
+    }
+    if (accountType == 'investment' && !lower.contains('invest')) {
+      return '$base (Investimentos)';
+    }
+    return base;
   }
 
   static Color _brandColorForInstitution(String name) {
