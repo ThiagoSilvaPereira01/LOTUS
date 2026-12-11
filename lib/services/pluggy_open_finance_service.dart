@@ -211,10 +211,25 @@ class PluggyOpenFinanceService {
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     final rawItems = (body['items'] as List<dynamic>?) ?? <dynamic>[];
     final rawAccounts = (body['accounts'] as List<dynamic>?) ?? <dynamic>[];
+    final rawBills = (body['bills'] as List<dynamic>?) ?? <dynamic>[];
     final rawTxs = (body['transactions'] as List<dynamic>?) ?? <dynamic>[];
     final warnings = ((body['warnings'] as List<dynamic>?) ?? <dynamic>[])
         .map((e) => e.toString())
         .toList();
+
+    // Map official Pluggy billId -> invoice month ("YYYY-MM") using bill dueDate
+    final billMonthByBillId = <String, String>{};
+    for (final entry in rawBills) {
+      if (entry is! Map) continue;
+      final b = Map<String, dynamic>.from(entry);
+      final bid = b['id'] as String? ?? '';
+      final dueRaw = b['dueDate'] as String?;
+      final due = dueRaw != null ? DateTime.tryParse(dueRaw) : null;
+      if (bid.isNotEmpty && due != null) {
+        billMonthByBillId[bid] =
+            LotusCreditCard.billMonthKey(DateTime(due.year, due.month, 1));
+      }
+    }
 
     final itemsInfo = rawItems.map((entry) {
       final m = Map<String, dynamic>.from(entry as Map);
@@ -351,6 +366,7 @@ class PluggyOpenFinanceService {
         accountId: targetAccountId,
         creditCard: card,
         categories: categories,
+        billMonthByBillId: billMonthByBillId,
       );
       if (mapped != null) {
         if (txId.isNotEmpty) existingExternalTxIds.add(txId);
@@ -809,6 +825,7 @@ class PluggyOpenFinanceService {
     required String accountId,
     required LotusCreditCard? creditCard,
     required List<LotusCategory> categories,
+    Map<String, String> billMonthByBillId = const <String, String>{},
   }) {
     final rawAmount = (rawTx['amount'] as num?)?.toDouble() ?? 0.0;
     if (rawAmount == 0) return null;
@@ -835,6 +852,12 @@ class PluggyOpenFinanceService {
 
     final extId = rawTx['id'] as String?;
     final paymentData = rawTx['paymentData'] as Map<String, dynamic>?;
+    final ccMeta = rawTx['creditCardMetadata'] as Map<String, dynamic>?;
+    final billId = (rawTx['pluggyBillId'] as String?) ??
+        (ccMeta?['billId'] as String?);
+    final instNum = (ccMeta?['installmentNumber'] as num?)?.toInt();
+    final instTotal = (ccMeta?['totalInstallments'] as num?)?.toInt();
+
     final paymentMethod = creditCard != null
         ? 'Crédito'
         : ((paymentData?['paymentMethod'] as String?)
@@ -845,9 +868,11 @@ class PluggyOpenFinanceService {
             : (description.toLowerCase().contains('pix') ? 'Pix' : 'Débito'));
 
     final billMonth = creditCard != null
-        ? LotusCreditCard.billMonthKey(
-            creditCard.invoiceMonthForPurchase(date),
-          )
+        ? (billId != null && billMonthByBillId.containsKey(billId)
+            ? billMonthByBillId[billId]
+            : LotusCreditCard.billMonthKey(
+                creditCard.invoiceMonthForPurchase(date),
+              ))
         : null;
 
     return LotusTransaction(
@@ -865,6 +890,10 @@ class PluggyOpenFinanceService {
       paymentMethod: paymentMethod,
       isRecurring: false,
       accountId: accountId,
+      installmentNumber:
+          (instTotal != null && instTotal > 1) ? instNum : null,
+      installmentTotal:
+          (instTotal != null && instTotal > 1) ? instTotal : null,
       creditCardId: creditCard?.id,
       billMonth: billMonth,
       externalId: extId,

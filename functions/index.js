@@ -213,7 +213,10 @@ exports.pluggySync = onRequest(
           // Fetch structured credit card bills if this is a credit account
           const accType = String(acc.type || '').toUpperCase();
           const accSub = String(acc.subtype || '').toUpperCase();
-          if (accType === 'CREDIT' || accSub.includes('CREDIT')) {
+          const isCredit = accType === 'CREDIT' || accSub.includes('CREDIT');
+          const accountBills = [];
+
+          if (isCredit) {
             try {
               const billRes = await fetch(
                 `${PLUGGY_BASE}/bills?accountId=${encodeURIComponent(acc.id)}&pageSize=12`,
@@ -222,35 +225,93 @@ exports.pluggySync = onRequest(
               if (billRes.ok) {
                 const billData = await billRes.json();
                 for (const b of billData.results || []) {
-                  bills.push({ ...b, pluggyAccountId: acc.id, itemId });
+                  const enriched = { ...b, pluggyAccountId: acc.id, itemId };
+                  bills.push(enriched);
+                  accountBills.push(enriched);
                 }
+              } else {
+                console.log('[pluggySync] bills HTTP error', acc.id, billRes.status);
               }
             } catch (e) {
               warnings.push(`Aviso ao buscar faturas: ${e.message}`);
             }
           }
 
-          let txRes = await fetch(
-            `${PLUGGY_BASE}/v2/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100`,
-            { headers }
-          );
-          if (txRes.status === 404) {
-            txRes = await fetch(
-              `${PLUGGY_BASE}/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100`,
+          // Fetch transactions: use standard /transactions first (works on all plans),
+          // falling back to /v2/transactions if needed, with pagination (up to 3 pages).
+          const seenAccTxIds = new Set();
+          const pushTx = (tx, fallbackBillId = null) => {
+            if (!tx || !tx.id || seenAccTxIds.has(tx.id)) return;
+            seenAccTxIds.add(tx.id);
+            const ccMeta = tx.creditCardMetadata || {};
+            transactions.push({
+              ...tx,
+              pluggyAccountId: acc.id,
+              pluggyAccountType: acc.type,
+              pluggyItemId: itemId,
+              pluggyBillId: ccMeta.billId || fallbackBillId || null,
+            });
+          };
+
+          let fetchedAny = false;
+          for (let page = 1; page <= 3; page++) {
+            let txRes = await fetch(
+              `${PLUGGY_BASE}/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100&page=${page}`,
               { headers }
             );
-          }
-          if (txRes.ok) {
+            if (!txRes.ok && page === 1) {
+              console.log(
+                '[pluggySync] /transactions status',
+                acc.id,
+                txRes.status
+              );
+              txRes = await fetch(
+                `${PLUGGY_BASE}/v2/transactions?accountId=${encodeURIComponent(acc.id)}&from=${fromDate}&pageSize=100`,
+                { headers }
+              );
+              if (!txRes.ok) {
+                console.log(
+                  '[pluggySync] /v2/transactions status',
+                  acc.id,
+                  txRes.status
+                );
+                break;
+              }
+            }
+            if (!txRes.ok) break;
             const txData = await txRes.json();
-            for (const tx of txData.results || []) {
-              transactions.push({
-                ...tx,
-                pluggyAccountId: acc.id,
-                pluggyAccountType: acc.type,
-                pluggyItemId: itemId,
-              });
+            const results = txData.results || [];
+            if (results.length > 0) fetchedAny = true;
+            for (const tx of results) {
+              pushTx(tx);
+            }
+            const totalPages = Number(txData.totalPages || 1);
+            if (page >= totalPages || results.length < 100) break;
+          }
+
+          // Fallback for credit cards where transactions are only returned per billId
+          if (isCredit && !fetchedAny && accountBills.length > 0) {
+            for (const b of accountBills.slice(0, 4)) {
+              const bTxRes = await fetch(
+                `${PLUGGY_BASE}/transactions?accountId=${encodeURIComponent(acc.id)}&billId=${encodeURIComponent(b.id)}&pageSize=100`,
+                { headers }
+              );
+              if (bTxRes.ok) {
+                const bTxData = await bTxRes.json();
+                for (const tx of bTxData.results || []) {
+                  pushTx(tx, b.id);
+                }
+              }
             }
           }
+
+          console.log('[pluggySync] account tx count', {
+            accountId: acc.id,
+            name: acc.name,
+            type: acc.type,
+            txFound: seenAccTxIds.size,
+            billsFound: accountBills.length,
+          });
         }
       }
 
