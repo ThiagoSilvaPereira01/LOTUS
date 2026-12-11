@@ -549,7 +549,7 @@ class LotusStore extends ChangeNotifier {
       categories: _categories,
       daysBack: daysBack,
     );
-    return _applyPluggyPayload(service, payload);
+    return _applyPluggyPayload(service, payload, daysBack: daysBack);
   }
 
   Future<OpenFinanceSyncResult> syncWithPluggyBackend(
@@ -565,13 +565,20 @@ class LotusStore extends ChangeNotifier {
       newItemId: newItemId,
       daysBack: daysBack,
     );
-    return _applyPluggyPayload(service, payload);
+    return _applyPluggyPayload(
+      service,
+      payload,
+      daysBack: daysBack,
+      pruneStaleOpenFinanceTx: true,
+    );
   }
 
   Future<OpenFinanceSyncResult> _applyPluggyPayload(
     PluggyOpenFinanceService service,
-    PluggySyncedPayload payload,
-  ) async {
+    PluggySyncedPayload payload, {
+    int daysBack = 90,
+    bool pruneStaleOpenFinanceTx = false,
+  }) async {
     for (final acc in payload.accounts) {
       await saveAccount(acc);
     }
@@ -582,6 +589,30 @@ class LotusStore extends ChangeNotifier {
     var imported = 0;
     var skipped = payload.skippedDuplicates;
     var changed = false;
+
+    if (pruneStaleOpenFinanceTx &&
+        (payload.accounts.isNotEmpty || payload.creditCards.isNotEmpty)) {
+      final validIds = payload.transactions.map((t) => t.id).toSet();
+      final validExtIds = payload.transactions
+          .map((t) => t.externalId)
+          .whereType<String>()
+          .toSet();
+      final cutoff = DateTime.now().subtract(Duration(days: daysBack + 1));
+      final stale = _transactions.where((existing) {
+        if (!existing.id.startsWith('tx_of_')) return false;
+        if (existing.date.isBefore(cutoff)) return false;
+        final matchesId = validIds.contains(existing.id);
+        final matchesExt = existing.externalId != null &&
+            validExtIds.contains(existing.externalId);
+        return !matchesId && !matchesExt;
+      }).toList();
+
+      for (final tx in stale) {
+        _transactions.removeWhere((t) => t.id == tx.id);
+        await repository.deleteTransaction(tx.id);
+        changed = true;
+      }
+    }
 
     for (final tx in payload.transactions) {
       final existingIdx = _transactions.indexWhere(

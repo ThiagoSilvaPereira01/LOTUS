@@ -331,7 +331,9 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       Text(
-                        'Conexão automática via Connect Token',
+                        widget.store.hasOpenFinanceAccounts
+                            ? 'Open Finance conectado'
+                            : 'Conectar seus bancos (grátis)',
                         style: TextStyle(
                           color: p.textPrimary,
                           fontSize: 14,
@@ -340,7 +342,9 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        'Sem digitar senhas ou chaves de API no celular. Escolha seu banco no fluxo oficial do Open Finance e autorize no app do banco.',
+                        widget.store.hasOpenFinanceAccounts
+                            ? 'Toque em Sincronizar para atualizar saldos e faturas. Para incluir Mercado Pago, Nubank, Inter ou outros bancos no plano grátis, adicione-os no Meu Pluggy e depois sincronize aqui.'
+                            : 'No plano gratuito, conecte sua conta Meu Pluggy uma única vez. Todos os bancos autorizados em meu.pluggy.ai (Bradesco, Mercado Pago, Nubank, Inter...) entram automaticamente.',
                         style: TextStyle(
                           color: p.textSecondary,
                           fontSize: 12.5,
@@ -348,72 +352,153 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      SizedBox(
-                        height: 48,
-                        child: FilledButton.icon(
-                          onPressed: _isBusy ? null : _connectBankOneTap,
-                          icon: _isBusy
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.add_link_rounded, size: 20),
-                          label: Text(
-                            _isBusy ? 'Conectando...' : 'Conectar banco agora',
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
+                      if (widget.store.hasOpenFinanceAccounts) ...<Widget>[
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed: _isBusy ? null : _syncFromBackend,
+                            icon: _isBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.sync_rounded, size: 20),
+                            label: Text(
+                              _isBusy ? 'Sincronizando...' : 'Sincronizar agora',
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                          ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: p.primary,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        height: 44,
-                        child: OutlinedButton.icon(
-                          onPressed: _isBusy ? null : _syncFromBackend,
-                          icon: Icon(Icons.sync_rounded,
-                              size: 18, color: p.primary),
-                          label: Text(
-                            'Sincronizar bancos conectados',
-                            style: TextStyle(
-                              color: p.textPrimary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: BorderSide(color: p.border),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: p.primary,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextButton.icon(
-                        onPressed: _isBusy ? null : _cleanAndResyncFromBackend,
-                        icon: Icon(Icons.cleaning_services_outlined,
-                            size: 15, color: p.textSecondary),
-                        label: Text(
-                          'Limpar dados antigos e resincronizar do zero',
-                          style: TextStyle(
-                            color: p.textSecondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 44,
+                          child: OutlinedButton.icon(
+                            onPressed: _isBusy
+                                ? null
+                                : () => _openUrl('https://meu.pluggy.ai'),
+                            icon: Icon(Icons.account_balance_rounded,
+                                size: 18, color: p.primary),
+                            label: Text(
+                              'Adicionar outro banco (Meu Pluggy)',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: p.border),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 8,
+                          children: <Widget>[
+                            TextButton.icon(
+                              onPressed: _isBusy ? null : _connectBankOneTap,
+                              icon: Icon(Icons.link_rounded,
+                                  size: 15, color: p.textSecondary),
+                              label: Text(
+                                'Reconectar Meu Pluggy',
+                                style: TextStyle(
+                                  color: p.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed:
+                                  _isBusy ? null : _cleanAndResyncFromBackend,
+                              icon: Icon(Icons.cleaning_services_outlined,
+                                  size: 15, color: p.textSecondary),
+                              label: Text(
+                                'Limpar e resincronizar',
+                                style: TextStyle(
+                                  color: p.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else ...<Widget>[
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed: _isBusy ? null : _connectBankOneTap,
+                            icon: _isBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.add_link_rounded, size: 20),
+                            label: Text(
+                              _isBusy
+                                  ? 'Conectando...'
+                                  : 'Conectar conta Meu Pluggy',
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: p.primary,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 44,
+                          child: OutlinedButton.icon(
+                            onPressed: _isBusy
+                                ? null
+                                : () => _openUrl('https://meu.pluggy.ai'),
+                            icon: Icon(Icons.open_in_new_rounded,
+                                size: 17, color: p.primary),
+                            label: Text(
+                              'Adicionar bancos em meu.pluggy.ai',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: p.border),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

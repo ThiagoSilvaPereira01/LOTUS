@@ -256,10 +256,12 @@ class PluggyOpenFinanceService {
     final syncedCards = <LotusCreditCard>[];
     final cardByExtId = <String, LotusCreditCard>{};
     final accountByExtId = <String, LotusAccount>{};
+    final seenExtAccIds = <String>{};
 
     for (final entry in rawAccounts) {
       final accMap = Map<String, dynamic>.from(entry as Map);
       final extAccId = accMap['id'] as String? ?? '';
+      if (extAccId.isNotEmpty && !seenExtAccIds.add(extAccId)) continue;
       final itemId = accMap['itemId'] as String? ?? '';
       final institution =
           (accMap['institutionName'] as String?) ?? 'Banco Open Finance';
@@ -356,10 +358,17 @@ class PluggyOpenFinanceService {
     }
 
     final newTransactions = <LotusTransaction>[];
+    final seenExtTxIds = <String>{};
+    final hasAnyCreditCard = cardByExtId.isNotEmpty || existingCards.isNotEmpty;
     var skippedDuplicates = 0;
 
     for (final entry in rawTxs) {
       final rawTx = Map<String, dynamic>.from(entry as Map);
+      final extTxId = rawTx['id'] as String? ?? '';
+      if (extTxId.isNotEmpty && !seenExtTxIds.add(extTxId)) {
+        skippedDuplicates++;
+        continue;
+      }
       final extAccId = rawTx['pluggyAccountId'] as String? ?? '';
       final card = cardByExtId[extAccId];
       final bankAcc = accountByExtId[extAccId];
@@ -374,6 +383,7 @@ class PluggyOpenFinanceService {
         categories: categories,
         billMonthByBillId: billMonthByBillId,
         paidBillIds: paidBillIds,
+        hasAnyCreditCard: hasAnyCreditCard,
       );
       if (mapped != null) {
         newTransactions.add(mapped);
@@ -649,6 +659,13 @@ class PluggyOpenFinanceService {
 
       // Keep track of first checking account in this item to link credit cards
       String? primaryBankAccountId;
+      final itemHasCreditCard = existingCards.isNotEmpty ||
+          rawAccounts.any((e) {
+            final m = Map<String, dynamic>.from(e as Map);
+            final t = (m['type'] as String? ?? '').toUpperCase();
+            final s = (m['subtype'] as String? ?? '').toUpperCase();
+            return t == 'CREDIT' || s.contains('CREDIT');
+          });
 
       for (final entry in rawAccounts) {
         final accMap = Map<String, dynamic>.from(entry as Map);
@@ -775,6 +792,7 @@ class PluggyOpenFinanceService {
               accountId: account.id,
               creditCard: null,
               categories: categories,
+              hasAnyCreditCard: itemHasCreditCard,
             );
             if (mapped != null) {
               if (txId.isNotEmpty) existingExternalTxIds.add(txId);
@@ -827,6 +845,7 @@ class PluggyOpenFinanceService {
     required List<LotusCategory> categories,
     Map<String, String> billMonthByBillId = const <String, String>{},
     Set<String> paidBillIds = const <String>{},
+    bool hasAnyCreditCard = false,
   }) {
     final rawAmount = (rawTx['amount'] as num?)?.toDouble() ?? 0.0;
     if (rawAmount == 0) return null;
@@ -835,28 +854,70 @@ class PluggyOpenFinanceService {
             rawTx['descriptionRaw'] as String? ??
             'Lançamento Open Finance')
         .trim();
-    final lowerDesc = description.toLowerCase();
+    final lowerDesc = _normalizeForMatch(description);
+    final lowerCat = _normalizeForMatch(rawTx['category'] as String? ?? '');
     final rawType = (rawTx['type'] as String? ?? '').toUpperCase();
 
-    // Pluggy Open Finance convention:
-    // - CREDIT CARD accounts: DEBIT = purchase (expense), CREDIT = bill payment or refund.
-    //   Skip bill payments on the card side so they never double-count as purchases or income!
-    // - BANK accounts: DEBIT (or negative amount) = expense, CREDIT = income.
+    // Filter out non-cashflow Open Finance noise so Receitas & Despesas stay exact:
+    // 1. Credit card CREDIT entries (bill payments / card credits are never income)
+    // 2. Automatic bank investment sweeps (e.g. Bradesco Invest Fácil)
+    // 3. Same-person transfers between own accounts
+    // 4. Checking-account credit card bill payments (avoids double-counting card spend)
     final bool isExpense;
     if (creditCard != null) {
       if (rawType == 'CREDIT') {
-        final isBillPaymentCredit = lowerDesc.contains('pagto') ||
-            lowerDesc.contains('pagamento') ||
-            lowerDesc.contains('pgto') ||
-            lowerDesc.contains('fatura') ||
-            lowerDesc.contains('deb aut') ||
-            lowerDesc.contains('débito automático');
-        if (isBillPaymentCredit) return null;
-        isExpense = false; // Real refund / estorno
-      } else {
-        isExpense = true;
+        return null;
       }
+      isExpense = true;
     } else {
+      final isInvestmentSweep = lowerCat.contains('investment') ||
+          lowerCat.contains('investimento') ||
+          lowerDesc.contains('invest facil') ||
+          lowerDesc.contains('investf') ||
+          lowerDesc.contains('aplic.invest') ||
+          lowerDesc.contains('resg.invest') ||
+          lowerDesc.contains('aplicacao autom') ||
+          lowerDesc.contains('resgate autom') ||
+          lowerDesc.contains('apl autom') ||
+          lowerDesc.contains('resg autom') ||
+          lowerDesc.contains('aplicacao financ') ||
+          lowerDesc.contains('resgate financ') ||
+          lowerDesc.contains('rende facil') ||
+          lowerDesc.contains('aplicacao cdb') ||
+          lowerDesc.contains('resgate cdb') ||
+          lowerDesc.contains('aplic poupanca') ||
+          lowerDesc.contains('resg poupanca') ||
+          lowerDesc.contains('resgate invest') ||
+          lowerDesc.contains('aplicacao invest');
+      if (isInvestmentSweep) return null;
+
+      final isSamePerson = lowerCat.contains('same person') ||
+          lowerCat.contains('mesma titularidade') ||
+          lowerDesc.contains('mesma titularidade') ||
+          lowerDesc.contains('transf entre contas') ||
+          lowerDesc.contains('transf.entre contas') ||
+          lowerDesc.contains('entre contas proprias') ||
+          lowerDesc.contains('transferencia propria');
+      if (isSamePerson) return null;
+
+      if (hasAnyCreditCard) {
+        final isCardBillPayment = lowerCat.contains('credit card payment') ||
+            lowerDesc.contains('pagto cartao') ||
+            lowerDesc.contains('pgto cartao') ||
+            lowerDesc.contains('pagamento cartao') ||
+            lowerDesc.contains('fatura cartao') ||
+            lowerDesc.contains('pagamento fatura') ||
+            lowerDesc.contains('pagamento de fatura') ||
+            lowerDesc.contains('pag fatura') ||
+            lowerDesc.contains('bradescard') ||
+            lowerDesc.contains('cartao de credito') ||
+            lowerDesc.contains('cartao credito') ||
+            lowerDesc.contains('visa platinum') ||
+            lowerDesc.contains('deb aut cartao') ||
+            lowerDesc.contains('debito automatico cartao');
+        if (isCardBillPayment) return null;
+      }
+
       isExpense = rawType == 'DEBIT' || (rawType.isEmpty && rawAmount < 0);
     }
 
@@ -931,6 +992,18 @@ class PluggyOpenFinanceService {
       externalId: extId,
       isPaid: creditCard == null || isPastMonthBill,
     );
+  }
+
+  static String _normalizeForMatch(String input) {
+    return input
+        .toLowerCase()
+        .replaceAll(RegExp(r'[áàâãä]'), 'a')
+        .replaceAll(RegExp(r'[éèêë]'), 'e')
+        .replaceAll(RegExp(r'[íìîï]'), 'i')
+        .replaceAll(RegExp(r'[óòôõö]'), 'o')
+        .replaceAll(RegExp(r'[úùûü]'), 'u')
+        .replaceAll('ç', 'c')
+        .trim();
   }
 
   static String _formatBankAccountName({
