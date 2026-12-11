@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -106,13 +107,257 @@ class PluggyOpenFinanceService {
   final http.Client _client;
   final String baseUrl;
 
+  static const String defaultBackendBaseUrl =
+      'https://southamerica-east1-lotus-41062.cloudfunctions.net';
+
   static const String _clientIdKey = 'lotus_pluggy_client_id';
   static const String _clientSecretKey = 'lotus_pluggy_client_secret';
   static const String _itemIdsKey = 'lotus_pluggy_item_ids';
   static const String _lastSyncKey = 'lotus_pluggy_last_sync';
+  static const String _backendUrlKey = 'lotus_pluggy_backend_url';
 
   String? _cachedApiKey;
   DateTime? _cachedApiKeyExpiry;
+
+  String get backendBaseUrl {
+    final stored = prefs.getString(_backendUrlKey)?.trim();
+    if (stored != null && stored.isNotEmpty) return stored;
+    return defaultBackendBaseUrl;
+  }
+
+  Future<void> setBackendBaseUrl(String url) async {
+    await prefs.setString(_backendUrlKey, url.trim());
+  }
+
+  /// Requests a short-lived Pluggy Connect Token from the Firebase Cloud Functions
+  /// backend (keeping Client ID and Client Secret 100% off the device).
+  Future<String> createConnectTokenViaBackend({String? itemId}) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw Exception(
+        'Entre na sua conta Lotus (Firebase) para conectar bancos automaticamente.',
+      );
+    }
+    final idToken = await user.getIdToken();
+    final base = backendBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$base/pluggyConnectToken');
+
+    final res = await _client.post(
+      uri,
+      headers: <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': 'Bearer $idToken',
+      },
+      body: jsonEncode(<String, dynamic>{
+        'webhookUrl': '$base/pluggyWebhook',
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+      }),
+    );
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception(
+        'Backend Open Finance indisponível (HTTP ${res.statusCode}). Verifique se as Cloud Functions foram publicadas no Firebase.',
+      );
+    }
+
+    final map = jsonDecode(res.body) as Map<String, dynamic>;
+    final token = map['accessToken'] as String?;
+    if (token == null || token.isEmpty) {
+      throw Exception('Backend não retornou um Connect Token válido.');
+    }
+    return token;
+  }
+
+  /// Pulls accounts, credit cards, and transactions through the Firebase Cloud
+  /// Functions backend (`POST /pluggySync`), keeping Pluggy credentials server-side.
+  Future<PluggySyncedPayload> fetchAllViaBackend({
+    required List<LotusAccount> existingAccounts,
+    required List<LotusCreditCard> existingCards,
+    required List<LotusTransaction> existingTransactions,
+    required List<LotusCategory> categories,
+    String? newItemId,
+    int daysBack = 90,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw Exception(
+        'Entre na sua conta Lotus (Firebase) para sincronizar via Open Finance.',
+      );
+    }
+    final idToken = await user.getIdToken();
+    final base = backendBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$base/pluggySync');
+
+    final res = await _client.post(
+      uri,
+      headers: <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': 'Bearer $idToken',
+      },
+      body: jsonEncode(<String, dynamic>{
+        if (newItemId != null && newItemId.isNotEmpty) 'itemId': newItemId,
+        'daysBack': daysBack,
+      }),
+    );
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception(
+        'Falha ao sincronizar pelo backend (HTTP ${res.statusCode}): ${res.body}',
+      );
+    }
+
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final rawItems = (body['items'] as List<dynamic>?) ?? <dynamic>[];
+    final rawAccounts = (body['accounts'] as List<dynamic>?) ?? <dynamic>[];
+    final rawTxs = (body['transactions'] as List<dynamic>?) ?? <dynamic>[];
+    final warnings = ((body['warnings'] as List<dynamic>?) ?? <dynamic>[])
+        .map((e) => e.toString())
+        .toList();
+
+    final itemsInfo = rawItems.map((entry) {
+      final m = Map<String, dynamic>.from(entry as Map);
+      return PluggyItemInfo(
+        id: (m['id'] as String?) ?? '',
+        institutionName: (m['institutionName'] as String?) ?? 'Banco',
+        status: (m['status'] as String?) ?? 'UPDATED',
+        lastUpdatedAt: m['lastUpdatedAt'] is String
+            ? DateTime.tryParse(m['lastUpdatedAt'] as String)
+            : null,
+      );
+    }).toList();
+
+    final syncedAccounts = <LotusAccount>[];
+    final syncedCards = <LotusCreditCard>[];
+    final cardByExtId = <String, LotusCreditCard>{};
+    final accountByExtId = <String, LotusAccount>{};
+
+    for (final entry in rawAccounts) {
+      final accMap = Map<String, dynamic>.from(entry as Map);
+      final extAccId = accMap['id'] as String? ?? '';
+      final itemId = accMap['itemId'] as String? ?? '';
+      final institution =
+          (accMap['institutionName'] as String?) ?? 'Banco Open Finance';
+      final type = (accMap['type'] as String? ?? 'BANK').toUpperCase();
+      final subtype = (accMap['subtype'] as String? ?? '').toUpperCase();
+      final name = (accMap['name'] as String? ?? institution).trim();
+      final balance = (accMap['balance'] as num?)?.toDouble() ?? 0.0;
+      final number = (accMap['number'] as String? ?? '').trim();
+      final bankColor = _brandColorForInstitution(institution);
+
+      if (type == 'CREDIT' || subtype.contains('CREDIT')) {
+        final creditData =
+            accMap['creditData'] as Map<String, dynamic>? ?? <String, dynamic>{};
+        final creditLimit =
+            (creditData['creditLimit'] as num?)?.toDouble() ?? 3000.0;
+        final brand = (creditData['brand'] as String?) ?? 'Mastercard';
+        final closeDateRaw = creditData['balanceCloseDate'] as String?;
+        final dueDateRaw = creditData['balanceDueDate'] as String?;
+        final closeDate =
+            closeDateRaw != null ? DateTime.tryParse(closeDateRaw) : null;
+        final dueDate =
+            dueDateRaw != null ? DateTime.tryParse(dueDateRaw) : null;
+
+        final matchedCard = existingCards.cast<LotusCreditCard?>().firstWhere(
+              (c) => c != null && c.externalAccountId == extAccId,
+              orElse: () => null,
+            );
+        final digits = number.length >= 4
+            ? number.substring(number.length - 4)
+            : number;
+
+        final card = LotusCreditCard(
+          id: matchedCard?.id ?? 'card_of_$extAccId',
+          name: name.isNotEmpty ? name : 'Cartão $institution',
+          bankName: institution,
+          color: matchedCard?.color ?? bankColor,
+          creditLimit: creditLimit > 0 ? creditLimit : 3000.0,
+          closingDay:
+              (closeDate?.day ?? matchedCard?.closingDay ?? 25).clamp(1, 28),
+          dueDay: (dueDate?.day ?? matchedCard?.dueDay ?? 5).clamp(1, 28),
+          lastFourDigits: digits,
+          brand: _normalizeBrand(brand),
+          linkedAccountId: matchedCard?.linkedAccountId ??
+              (existingAccounts.isNotEmpty
+                  ? existingAccounts.first.id
+                  : 'acc_main'),
+          externalAccountId: extAccId,
+          externalItemId: itemId,
+          externalUsedLimit: balance.abs(),
+          lastSyncedAt: DateTime.now(),
+        );
+        syncedCards.add(card);
+        cardByExtId[extAccId] = card;
+      } else {
+        final matchedAcc = existingAccounts.cast<LotusAccount?>().firstWhere(
+              (a) => a != null && a.externalId == extAccId,
+              orElse: () => null,
+            );
+        final account = LotusAccount(
+          id: matchedAcc?.id ?? 'acc_of_$extAccId',
+          name: name.isNotEmpty ? name : institution,
+          icon:
+              matchedAcc?.icon ?? (subtype.contains('SAVINGS') ? '🐷' : '🏦'),
+          color: matchedAcc?.color ?? bankColor,
+          initialBalance: matchedAcc?.initialBalance ?? balance,
+          accountType: subtype.contains('SAVINGS')
+              ? 'savings'
+              : (type == 'INVESTMENT' ? 'investment' : 'checking'),
+          institution: institution,
+          includeInTotal: matchedAcc?.includeInTotal ?? true,
+          externalId: extAccId,
+          externalItemId: itemId,
+          externalBalance: balance,
+          lastSyncedAt: DateTime.now(),
+        );
+        syncedAccounts.add(account);
+        accountByExtId[extAccId] = account;
+      }
+    }
+
+    final existingExternalTxIds = existingTransactions
+        .map((t) => t.externalId)
+        .whereType<String>()
+        .toSet();
+    final newTransactions = <LotusTransaction>[];
+    var skippedDuplicates = 0;
+
+    for (final entry in rawTxs) {
+      final rawTx = Map<String, dynamic>.from(entry as Map);
+      final txId = rawTx['id'] as String? ?? '';
+      if (txId.isNotEmpty && existingExternalTxIds.contains(txId)) {
+        skippedDuplicates++;
+        continue;
+      }
+      final extAccId = rawTx['pluggyAccountId'] as String? ?? '';
+      final card = cardByExtId[extAccId];
+      final bankAcc = accountByExtId[extAccId];
+      final targetAccountId = card?.linkedAccountId ??
+          bankAcc?.id ??
+          (existingAccounts.isNotEmpty ? existingAccounts.first.id : 'acc_main');
+
+      final mapped = _mapPluggyTransaction(
+        rawTx: rawTx,
+        accountId: targetAccountId,
+        creditCard: card,
+        categories: categories,
+      );
+      if (mapped != null) {
+        if (txId.isNotEmpty) existingExternalTxIds.add(txId);
+        newTransactions.add(mapped);
+      }
+    }
+
+    return PluggySyncedPayload(
+      accounts: syncedAccounts,
+      creditCards: syncedCards,
+      transactions: newTransactions,
+      items: itemsInfo,
+      skippedDuplicates: skippedDuplicates,
+      warnings: warnings,
+    );
+  }
 
   OpenFinanceConfig loadConfig() {
     final clientId = prefs.getString(_clientIdKey) ?? '';
@@ -176,8 +421,15 @@ class PluggyOpenFinanceService {
     );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      String detail = '';
+      try {
+        final errBody = jsonDecode(response.body);
+        if (errBody is Map && errBody['message'] != null) {
+          detail = ' (${errBody['message']})';
+        }
+      } catch (_) {}
       throw Exception(
-        'Falha na autenticação Pluggy (HTTP ${response.statusCode}). Verifique seu Client ID e Client Secret.',
+        'Falha na autenticação Pluggy (HTTP ${response.statusCode})$detail. Verifique seu Client ID e Client Secret.',
       );
     }
 

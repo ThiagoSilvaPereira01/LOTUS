@@ -1,0 +1,12 @@
+{
+  "name": "lotus-open-finance-functions",
+  "description": "Firebase Cloud Functions backend for Lotus 2.0 Pluggy Open Finance (Connect Token, Sync & Webhook)",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0"
+  }
+}

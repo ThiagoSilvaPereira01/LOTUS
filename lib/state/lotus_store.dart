@@ -549,7 +549,29 @@ class LotusStore extends ChangeNotifier {
       categories: _categories,
       daysBack: daysBack,
     );
+    return _applyPluggyPayload(service, payload);
+  }
 
+  Future<OpenFinanceSyncResult> syncWithPluggyBackend(
+    PluggyOpenFinanceService service, {
+    String? newItemId,
+    int daysBack = 90,
+  }) async {
+    final payload = await service.fetchAllViaBackend(
+      existingAccounts: _accounts,
+      existingCards: _creditCards,
+      existingTransactions: _transactions,
+      categories: _categories,
+      newItemId: newItemId,
+      daysBack: daysBack,
+    );
+    return _applyPluggyPayload(service, payload);
+  }
+
+  Future<OpenFinanceSyncResult> _applyPluggyPayload(
+    PluggyOpenFinanceService service,
+    PluggySyncedPayload payload,
+  ) async {
     for (final acc in payload.accounts) {
       await saveAccount(acc);
     }

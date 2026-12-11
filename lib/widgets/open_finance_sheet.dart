@@ -1,12 +1,17 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../screens/pluggy_connect_page.dart';
 import '../services/pluggy_open_finance_service.dart';
 import '../state/lotus_store.dart';
 import '../theme/lotus_theme.dart';
 import '../utils/lotus_formatters.dart';
 
-/// Guided Open Finance Brasil setup & sync sheet using Meu Pluggy (free for personal use).
+/// Lotus 2.0 Open Finance Hub:
+/// - Primary 1-Tap Flow: Backend generates a temporary Connect Token -> opens
+///   official Pluggy Connect Widget in-app -> user picks bank & authorizes ->
+///   syncs accounts, cards, and transactions automatically (zero secret keys on device!).
+/// - Advanced Fallback: Local Meu Pluggy credentials if Cloud Functions are not deployed yet.
 class OpenFinanceSheet extends StatefulWidget {
   const OpenFinanceSheet({
     super.key,
@@ -37,6 +42,7 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
   List<String> _itemIds = <String>[];
   DateTime? _lastSyncedAt;
   bool _obscureSecret = true;
+  bool _showAdvanced = false;
   bool _isBusy = false;
   String? _statusMessage;
   bool _statusIsError = false;
@@ -67,7 +73,94 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
     }
   }
 
-  Future<void> _saveCurrentConfig() async {
+  /// Primary 1-tap flow: Connect Token from Firebase Cloud Functions + Pluggy Connect Widget
+  Future<void> _connectBankOneTap() async {
+    setState(() {
+      _isBusy = true;
+      _statusMessage = 'Gerando Connect Token seguro...';
+      _statusIsError = false;
+    });
+
+    try {
+      final connectToken = await _service.createConnectTokenViaBackend();
+      if (!mounted) return;
+      setState(() => _isBusy = false);
+
+      final itemId = await PluggyConnectPage.open(
+        context,
+        connectToken: connectToken,
+      );
+      if (!mounted) return;
+
+      if (itemId == null || itemId.isEmpty) {
+        setState(() {
+          _statusMessage = 'Conexão cancelada.';
+          _statusIsError = false;
+        });
+        return;
+      }
+
+      setState(() {
+        _isBusy = true;
+        _statusMessage = 'Banco autorizado! Sincronizando contas e faturas...';
+        _statusIsError = false;
+      });
+
+      final result = await widget.store.syncWithPluggyBackend(
+        _service,
+        newItemId: itemId,
+      );
+      final updated = _service.loadConfig();
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _lastSyncedAt = updated.lastSyncedAt;
+        _statusMessage =
+            'Conectado! ${result.accountsSynced} conta(s), ${result.cardsSynced} cartão(ões) e ${result.transactionsImported} lançamento(s) importado(s).';
+        _statusIsError = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _statusMessage = e.toString().replaceFirst('Exception: ', '');
+        _statusIsError = true;
+      });
+    }
+  }
+
+  Future<void> _syncFromBackend() async {
+    setState(() {
+      _isBusy = true;
+      _statusMessage = 'Sincronizando contas conectadas...';
+      _statusIsError = false;
+    });
+
+    try {
+      final result = await widget.store.syncWithPluggyBackend(_service);
+      final updated = _service.loadConfig();
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _lastSyncedAt = updated.lastSyncedAt;
+        _statusMessage = result.accountsSynced == 0 && result.cardsSynced == 0
+            ? 'Nenhum banco conectado ainda. Toque em "Conectar banco agora" acima.'
+            : 'Sincronizado! ${result.accountsSynced} conta(s), ${result.cardsSynced} cartão(ões) e ${result.transactionsImported} novo(s) lançamento(s).';
+        _statusIsError = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isBusy = false;
+        _statusMessage = e.toString().replaceFirst('Exception: ', '');
+        _statusIsError = true;
+      });
+    }
+  }
+
+  // --- Advanced Local Keys Fallback ---
+
+  Future<void> _saveLocalConfig() async {
     final pendingItem = _newItemCtrl.text.trim();
     if (pendingItem.isNotEmpty && !_itemIds.contains(pendingItem)) {
       _itemIds.add(pendingItem);
@@ -92,53 +185,14 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
     _newItemCtrl.clear();
   }
 
-  Future<void> _testConnection() async {
+  Future<void> _syncLocalDirect() async {
     setState(() {
       _isBusy = true;
       _statusMessage = null;
       _statusIsError = false;
     });
     try {
-      await _saveCurrentConfig();
-      final apiKey = await _service.authenticate(
-        clientId: _clientIdCtrl.text.trim(),
-        clientSecret: _clientSecretCtrl.text.trim(),
-      );
-      final discovered = await _service.fetchItems(apiKey);
-      if (discovered.isNotEmpty) {
-        for (final item in discovered) {
-          if (!_itemIds.contains(item.id)) {
-            _itemIds.add(item.id);
-          }
-        }
-        await _saveCurrentConfig();
-      }
-      if (!mounted) return;
-      setState(() {
-        _isBusy = false;
-        _statusMessage = discovered.isNotEmpty
-            ? 'Credenciais válidas! ${discovered.length} banco(s) encontrado(s) automaticamente: ${discovered.map((i) => i.institutionName).join(', ')}.'
-            : 'Credenciais válidas! Agora conecte seu banco em meu.pluggy.ai ou cole o Item ID abaixo.';
-        _statusIsError = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isBusy = false;
-        _statusMessage = e.toString().replaceFirst('Exception: ', '');
-        _statusIsError = true;
-      });
-    }
-  }
-
-  Future<void> _syncNow() async {
-    setState(() {
-      _isBusy = true;
-      _statusMessage = null;
-      _statusIsError = false;
-    });
-    try {
-      await _saveCurrentConfig();
+      await _saveLocalConfig();
       final result = await widget.store.syncWithPluggy(_service);
       final updated = _service.loadConfig();
       if (!mounted) return;
@@ -146,7 +200,7 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
         _isBusy = false;
         _lastSyncedAt = updated.lastSyncedAt;
         _statusMessage =
-            'Sincronizado! ${result.accountsSynced} conta(s), ${result.cardsSynced} cartão(ões) e ${result.transactionsImported} novo(s) lançamento(s) (${result.skippedDuplicates} duplicado(s) ignorado(s)).';
+            'Sincronizado! ${result.accountsSynced} conta(s), ${result.cardsSynced} cartão(ões) e ${result.transactionsImported} novo(s) lançamento(s).';
         _statusIsError = false;
       });
     } catch (e) {
@@ -201,14 +255,14 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                 Row(
                   children: <Widget>[
                     Container(
-                      width: 40,
-                      height: 40,
+                      width: 44,
+                      height: 44,
                       decoration: BoxDecoration(
                         color: p.primary.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(Icons.account_balance_rounded,
-                          color: p.primary, size: 22),
+                          color: p.primary, size: 24),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -220,11 +274,11 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                             style: TextStyle(
                               color: p.textPrimary,
                               fontSize: 18,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                           Text(
-                            'Gratuito para uso pessoal via Meu Pluggy',
+                            'Conecte Nubank, Inter, Itaú, Bradesco e outros com 1 toque',
                             style: TextStyle(
                               color: p.textSecondary,
                               fontSize: 12,
@@ -235,182 +289,92 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
 
-                // Guided 3-step banner
+                // Primary 1-Tap Connect Token Card
                 Container(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: p.surfaceElevated,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(18),
                     border: Border.all(color: p.border),
                   ),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       Text(
-                        'Como conectar de graça (3 passos):',
+                        'Conexão automática via Connect Token',
                         style: TextStyle(
                           color: p.textPrimary,
-                          fontSize: 13,
+                          fontSize: 14,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 5),
                       Text(
-                        '1. Crie sua conta gratuita em meu.pluggy.ai e autorize seus bancos pelo Open Finance.\n'
-                        '2. Cole seu Client ID e Client Secret abaixo e toque em "Testar chaves" ou "Sincronizar agora" (buscamos seus bancos automaticamente).\n'
-                        '3. Opcionalmente, adicione Item IDs manualmente. Suas chaves ficam salvas apenas neste aparelho.',
+                        'Sem digitar senhas ou chaves de API no celular. Escolha seu banco no fluxo oficial do Open Finance e autorize no app do banco.',
                         style: TextStyle(
                           color: p.textSecondary,
-                          fontSize: 12,
-                          height: 1.45,
+                          fontSize: 12.5,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 48,
+                        child: FilledButton.icon(
+                          onPressed: _isBusy ? null : _connectBankOneTap,
+                          icon: _isBusy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.add_link_rounded, size: 20),
+                          label: Text(
+                            _isBusy ? 'Conectando...' : 'Conectar banco agora',
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: p.primary,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          OutlinedButton.icon(
-                            onPressed: () =>
-                                _openUrl('https://meu.pluggy.ai'),
-                            icon: const Icon(Icons.open_in_new_rounded,
-                                size: 15),
-                            label: const Text('Abrir Meu Pluggy'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: p.primary,
-                              side: BorderSide(color: p.primary),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8),
-                              textStyle: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                      SizedBox(
+                        height: 44,
+                        child: OutlinedButton.icon(
+                          onPressed: _isBusy ? null : _syncFromBackend,
+                          icon: Icon(Icons.sync_rounded,
+                              size: 18, color: p.primary),
+                          label: Text(
+                            'Sincronizar bancos conectados',
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          OutlinedButton.icon(
-                            onPressed: () =>
-                                _openUrl('https://dashboard.pluggy.ai'),
-                            icon: const Icon(Icons.key_rounded, size: 15),
-                            label: const Text('Dashboard Pluggy'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: p.textPrimary,
-                              side: BorderSide(color: p.border),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8),
-                              textStyle: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(color: p.border),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
                             ),
                           ),
-                        ],
+                        ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
-
-                TextField(
-                  controller: _clientIdCtrl,
-                  style: TextStyle(color: p.textPrimary, fontSize: 13.5),
-                  decoration: const InputDecoration(
-                    labelText: 'Pluggy Client ID',
-                    hintText: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _clientSecretCtrl,
-                  obscureText: _obscureSecret,
-                  style: TextStyle(color: p.textPrimary, fontSize: 13.5),
-                  decoration: InputDecoration(
-                    labelText: 'Pluggy Client Secret',
-                    hintText: 'Cole seu Client Secret',
-                    suffixIcon: IconButton(
-                      onPressed: () =>
-                          setState(() => _obscureSecret = !_obscureSecret),
-                      icon: Icon(
-                        _obscureSecret
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                        size: 19,
-                        color: p.textMuted,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-
-                Text(
-                  'Bancos conectados — Item IDs (opcional, detectado automaticamente)',
-                  style: TextStyle(
-                    color: p.textSecondary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        controller: _newItemCtrl,
-                        style:
-                            TextStyle(color: p.textPrimary, fontSize: 13.5),
-                        decoration: const InputDecoration(
-                          hintText: 'Cole o Item ID do banco',
-                          isDense: true,
-                        ),
-                        onSubmitted: (_) => _addItemId(),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      height: 46,
-                      child: FilledButton(
-                        onPressed: _addItemId,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: p.accent,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: const Icon(Icons.add_rounded, size: 20),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_itemIds.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _itemIds.map((id) {
-                      final shortId = id.length > 14
-                          ? '${id.substring(0, 8)}…${id.substring(id.length - 4)}'
-                          : id;
-                      return InputChip(
-                        label: Text(
-                          shortId,
-                          style: TextStyle(
-                            color: p.textPrimary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        backgroundColor: p.surfaceElevated,
-                        side: BorderSide(color: p.border),
-                        deleteIconColor: p.textMuted,
-                        onDeleted: () {
-                          setState(() => _itemIds.remove(id));
-                        },
-                      );
-                    }).toList(),
-                  ),
-                ],
 
                 if (_lastSyncedAt != null) ...<Widget>[
                   const SizedBox(height: 10),
@@ -444,65 +408,136 @@ class _OpenFinanceSheetState extends State<OpenFinanceSheet> {
                   ),
                 ],
 
-                const SizedBox(height: 18),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: SizedBox(
-                        height: 46,
-                        child: OutlinedButton(
-                          onPressed: _isBusy ? null : _testConnection,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: p.textPrimary,
-                            side: BorderSide(color: p.border),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
+                const SizedBox(height: 14),
+
+                // Collapsible Advanced / Manual Meu Pluggy Keys
+                InkWell(
+                  onTap: () => setState(() => _showAdvanced = !_showAdvanced),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        Text(
+                          'Modo avançado (chaves locais Meu Pluggy)',
+                          style: TextStyle(
+                            color: p.textSecondary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
                           ),
-                          child: const Text(
-                            'Testar chaves',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
+                        ),
+                        Icon(
+                          _showAdvanced
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          color: p.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                if (_showAdvanced) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      OutlinedButton.icon(
+                        onPressed: () => _openUrl('https://meu.pluggy.ai'),
+                        icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                        label: const Text('Meu Pluggy'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            _openUrl('https://dashboard.pluggy.ai'),
+                        icon: const Icon(Icons.key_rounded, size: 14),
+                        label: const Text('Dashboard Pluggy'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _clientIdCtrl,
+                    style: TextStyle(color: p.textPrimary, fontSize: 13),
+                    decoration: const InputDecoration(
+                      labelText: 'Pluggy Client ID',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _clientSecretCtrl,
+                    obscureText: _obscureSecret,
+                    style: TextStyle(color: p.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Pluggy Client Secret',
+                      isDense: true,
+                      suffixIcon: IconButton(
+                        onPressed: () =>
+                            setState(() => _obscureSecret = !_obscureSecret),
+                        icon: Icon(
+                          _obscureSecret
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                          color: p.textMuted,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: SizedBox(
-                        height: 46,
-                        child: FilledButton.icon(
-                          onPressed: _isBusy ? null : _syncNow,
-                          icon: _isBusy
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.sync_rounded, size: 18),
-                          label: Text(
-                            _isBusy
-                                ? 'Sincronizando...'
-                                : 'Sincronizar agora',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                            ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          controller: _newItemCtrl,
+                          style: TextStyle(color: p.textPrimary, fontSize: 13),
+                          decoration: const InputDecoration(
+                            hintText: 'Item ID do banco',
+                            isDense: true,
                           ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: p.primary,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
+                          onSubmitted: (_) => _addItemId(),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: _addItemId,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: Colors.white,
+                        ),
+                        child: const Icon(Icons.add_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                  if (_itemIds.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _itemIds.map((id) {
+                        final shortId = id.length > 14
+                            ? '${id.substring(0, 8)}…${id.substring(id.length - 4)}'
+                            : id;
+                        return InputChip(
+                          label: Text(shortId,
+                              style: const TextStyle(fontSize: 11.5)),
+                          onDeleted: () => setState(() => _itemIds.remove(id)),
+                        );
+                      }).toList(),
                     ),
                   ],
-                ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 42,
+                    child: OutlinedButton(
+                      onPressed: _isBusy ? null : _syncLocalDirect,
+                      child: const Text('Sincronizar direto com chaves locais'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
