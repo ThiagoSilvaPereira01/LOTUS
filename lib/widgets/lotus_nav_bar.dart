@@ -3,41 +3,47 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/lotus_theme.dart';
 import 'lotus_logo.dart';
 
-/// Ultra-clean Apple-style flat bottom tab bar (zero blur/glow clutter)
-/// with razor-thin 0.5px top divider and crisp crimson active indicator dot.
+/// Modern fintech 4-tab bottom navigation bar with central quick-add action
+/// adapting cleanly to Light and Dark themes.
 class LotusNavBar extends StatelessWidget {
   const LotusNavBar({
     super.key,
     required this.currentIndex,
     required this.onSelectTab,
     required this.onQuickAdd,
-    required this.onOpenProfile,
   });
 
   final int currentIndex;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onQuickAdd;
-  final VoidCallback onOpenProfile;
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Container(
-      height: 62 + bottomInset,
-      padding: EdgeInsets.only(bottom: bottomInset, left: 10, right: 10),
-      decoration: const BoxDecoration(
-        color: LotusColors.primaryBackground,
+      height: 66 + bottomInset,
+      padding: EdgeInsets.only(bottom: bottomInset, left: 8, right: 8),
+      decoration: BoxDecoration(
+        color: p.surface,
         border: Border(
-          top: BorderSide(color: LotusColors.border, width: 0.8),
+          top: BorderSide(color: p.border, width: 0.8),
         ),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: p.shadowColor,
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
       ),
       child: Row(
         children: <Widget>[
           Expanded(
             child: _TabButton(
-              icon: Icons.home_outlined,
-              activeIcon: Icons.home_rounded,
+              icon: Icons.space_dashboard_outlined,
+              activeIcon: Icons.space_dashboard_rounded,
               label: 'Início',
               active: currentIndex == 0,
               onTap: () => onSelectTab(0),
@@ -45,30 +51,53 @@ class LotusNavBar extends StatelessWidget {
           ),
           Expanded(
             child: _TabButton(
-              icon: Icons.receipt_long_outlined,
-              activeIcon: Icons.receipt_long_rounded,
-              label: 'Extrato',
+              icon: Icons.account_balance_wallet_outlined,
+              activeIcon: Icons.account_balance_wallet_rounded,
+              label: 'Carteira',
               active: currentIndex == 1,
               onTap: () => onSelectTab(1),
             ),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: GestureDetector(
-              onTap: onQuickAdd,
-              child: Container(
-                width: 44,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: LotusColors.primary,
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: const Icon(
-                  Icons.add_rounded,
-                  color: LotusColors.primaryText,
-                  size: 22,
+            child: Tooltip(
+              message: 'Novo lançamento',
+              child: GestureDetector(
+                onTap: onQuickAdd,
+                child: Container(
+                  width: 50,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[p.primaryBright, p.primaryDeep],
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: p.primary.withValues(alpha: 0.35),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.add_rounded,
+                    color: Colors.white,
+                    size: 24,
+                  ),
                 ),
               ),
+            ),
+          ),
+          Expanded(
+            child: _TabButton(
+              icon: Icons.receipt_long_outlined,
+              activeIcon: Icons.receipt_long_rounded,
+              label: 'Extrato',
+              active: currentIndex == 2,
+              onTap: () => onSelectTab(2),
             ),
           ),
           Expanded(
@@ -76,17 +105,8 @@ class LotusNavBar extends StatelessWidget {
               icon: Icons.donut_large_outlined,
               activeIcon: Icons.donut_large_rounded,
               label: 'Limites',
-              active: currentIndex == 2,
-              onTap: () => onSelectTab(2),
-            ),
-          ),
-          Expanded(
-            child: _TabButton(
-              icon: Icons.person_outline_rounded,
-              activeIcon: Icons.person_rounded,
-              label: 'Ajustes',
-              active: false,
-              onTap: onOpenProfile,
+              active: currentIndex == 3,
+              onTap: () => onSelectTab(3),
             ),
           ),
         ],
@@ -112,35 +132,35 @@ class _TabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color =
-        active ? LotusColors.primaryText : LotusColors.mutedText;
+    final p = context.lotus;
+    final color = active ? p.primary : p.textMuted;
 
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(12),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
-          Icon(active ? activeIcon : icon, color: color, size: 21),
+          Icon(active ? activeIcon : icon, color: color, size: 22),
           const SizedBox(height: 3),
           Text(
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: color,
+              color: active ? p.textPrimary : p.textMuted,
               fontSize: 10.5,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 2),
           AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            width: active ? 4 : 0,
-            height: 4,
-            decoration: const BoxDecoration(
-              color: LotusColors.primary,
-              shape: BoxShape.circle,
+            width: active ? 16 : 0,
+            height: 2.5,
+            decoration: BoxDecoration(
+              color: p.primary,
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
         ],
@@ -149,7 +169,7 @@ class _TabButton extends StatelessWidget {
   }
 }
 
-/// Stripe / Linear-inspired minimalist Top Bar for wide desktop / web viewports.
+/// Minimalist Top Bar for wide desktop / web viewports.
 class LotusTopBar extends StatelessWidget {
   const LotusTopBar({
     super.key,
@@ -157,6 +177,7 @@ class LotusTopBar extends StatelessWidget {
     required this.userName,
     required this.onSelectTab,
     required this.onQuickAdd,
+    required this.onToggleTheme,
     required this.onOpenProfile,
   });
 
@@ -164,66 +185,80 @@ class LotusTopBar extends StatelessWidget {
   final String userName;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onQuickAdd;
+  final VoidCallback onToggleTheme;
   final VoidCallback onOpenProfile;
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Container(
-      height: 62,
-      decoration: const BoxDecoration(
-        color: LotusColors.primaryBackground,
+      height: 64,
+      decoration: BoxDecoration(
+        color: p.surface,
         border: Border(
-          bottom: BorderSide(color: LotusColors.border, width: 0.8),
+          bottom: BorderSide(color: p.border, width: 0.8),
         ),
       ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 920),
+          constraints: const BoxConstraints(maxWidth: 1040),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: Row(
               children: <Widget>[
-                // Brand
                 const LotusLogo(size: 24),
                 const SizedBox(width: 9),
-                const Text(
+                Text(
                   'Lotus',
                   style: TextStyle(
-                    color: LotusColors.primaryText,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
+                    color: p.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
                   ),
                 ),
-                const SizedBox(width: 36),
-
-                // Inline minimal navigation links
+                const SizedBox(width: 32),
                 _TopNavLink(
                   label: 'Início',
                   active: currentIndex == 0,
                   onTap: () => onSelectTab(0),
                 ),
-                const SizedBox(width: 22),
+                const SizedBox(width: 20),
                 _TopNavLink(
-                  label: 'Extrato',
+                  label: 'Carteira',
                   active: currentIndex == 1,
                   onTap: () => onSelectTab(1),
                 ),
-                const SizedBox(width: 22),
+                const SizedBox(width: 20),
                 _TopNavLink(
-                  label: 'Limites',
+                  label: 'Extrato',
                   active: currentIndex == 2,
                   onTap: () => onSelectTab(2),
                 ),
-
+                const SizedBox(width: 20),
+                _TopNavLink(
+                  label: 'Limites',
+                  active: currentIndex == 3,
+                  onTap: () => onSelectTab(3),
+                ),
                 const Spacer(),
-
-                // Compact matte crimson "+ Lançar" pill
+                IconButton(
+                  onPressed: onToggleTheme,
+                  icon: Icon(
+                    p.isDark
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    size: 20,
+                    color: p.textSecondary,
+                  ),
+                  tooltip: p.isDark ? 'Modo claro' : 'Modo escuro',
+                ),
+                const SizedBox(width: 8),
                 SizedBox(
-                  height: 36,
+                  height: 38,
                   child: FilledButton.icon(
                     onPressed: onQuickAdd,
-                    icon: const Icon(Icons.add_rounded, size: 17),
+                    icon: const Icon(Icons.add_rounded, size: 18),
                     label: const Text(
                       'Lançar',
                       style: TextStyle(
@@ -232,9 +267,9 @@ class LotusTopBar extends StatelessWidget {
                       ),
                     ),
                     style: FilledButton.styleFrom(
-                      backgroundColor: LotusColors.primary,
-                      foregroundColor: LotusColors.primaryText,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      backgroundColor: p.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(18),
                       ),
@@ -242,28 +277,26 @@ class LotusTopBar extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-
-                // Clean user monogram button
                 InkWell(
                   onTap: onOpenProfile,
                   borderRadius: BorderRadius.circular(18),
                   child: Container(
-                    width: 34,
-                    height: 34,
+                    width: 36,
+                    height: 36,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: LotusColors.secondaryBackground,
+                      color: p.surfaceElevated,
                       shape: BoxShape.circle,
-                      border: Border.all(color: LotusColors.border),
+                      border: Border.all(color: p.border),
                     ),
                     child: Text(
                       userName.isNotEmpty
                           ? userName.characters.first.toUpperCase()
                           : 'L',
-                      style: const TextStyle(
-                        color: LotusColors.primaryText,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
@@ -290,11 +323,12 @@ class _TopNavLink extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
       child: SizedBox(
-        height: 62,
+        height: 64,
         child: Stack(
           alignment: Alignment.center,
           children: <Widget>[
@@ -303,11 +337,9 @@ class _TopNavLink extends StatelessWidget {
               child: Text(
                 label,
                 style: TextStyle(
-                  color: active
-                      ? LotusColors.primaryText
-                      : LotusColors.secondaryText,
+                  color: active ? p.textPrimary : p.textSecondary,
                   fontSize: 13.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                 ),
               ),
             ),
@@ -317,8 +349,11 @@ class _TopNavLink extends StatelessWidget {
                 left: 0,
                 right: 0,
                 child: Container(
-                  height: 2,
-                  color: LotusColors.primary,
+                  height: 2.5,
+                  decoration: BoxDecoration(
+                    color: p.primary,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
           ],

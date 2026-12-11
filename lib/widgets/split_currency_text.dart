@@ -3,16 +3,16 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/lotus_theme.dart';
 import '../utils/lotus_formatters.dart';
 
-/// Displays a currency figure with crisp whole units and subtly muted decimals
-/// (e.g., "R$ 3.801" in crisp white + ",80" in muted gray), Apple/Revolut style.
+/// Displays a currency figure with crisp whole units and subtly muted decimals.
+/// Adapts automatically to Light and Dark modes via `context.lotus`.
 class SplitCurrencyText extends StatelessWidget {
   const SplitCurrencyText({
     super.key,
     required this.value,
     required this.fontSize,
     this.fontWeight = FontWeight.w600,
-    this.color = LotusColors.primaryText,
-    this.decimalColor = LotusColors.mutedText,
+    this.color,
+    this.decimalColor,
     this.showPlus = false,
     this.hide = false,
   });
@@ -20,18 +20,23 @@ class SplitCurrencyText extends StatelessWidget {
   final double value;
   final double fontSize;
   final FontWeight fontWeight;
-  final Color color;
-  final Color decimalColor;
+  final Color? color;
+  final Color? decimalColor;
   final bool showPlus;
   final bool hide;
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
+    final resolvedColor = color ?? p.textPrimary;
+    final resolvedDecimalColor =
+        decimalColor ?? resolvedColor.withValues(alpha: 0.55);
+
     if (hide) {
       return Text(
         'R\$ ••••••',
         style: TextStyle(
-          color: color,
+          color: resolvedColor,
           fontSize: fontSize,
           fontWeight: fontWeight,
           letterSpacing: -0.8,
@@ -46,7 +51,7 @@ class SplitCurrencyText extends StatelessWidget {
       return Text(
         formatted,
         style: TextStyle(
-          color: color,
+          color: resolvedColor,
           fontSize: fontSize,
           fontWeight: fontWeight,
           letterSpacing: -1.2,
@@ -64,7 +69,7 @@ class SplitCurrencyText extends StatelessWidget {
           TextSpan(
             text: mainPart,
             style: TextStyle(
-              color: color,
+              color: resolvedColor,
               fontSize: fontSize,
               fontWeight: fontWeight,
               letterSpacing: fontSize >= 32 ? -1.4 : -0.4,
@@ -74,7 +79,7 @@ class SplitCurrencyText extends StatelessWidget {
           TextSpan(
             text: decPart,
             style: TextStyle(
-              color: decimalColor,
+              color: resolvedDecimalColor,
               fontSize: fontSize * 0.64,
               fontWeight: FontWeight.w500,
               letterSpacing: -0.2,

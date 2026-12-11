@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/lotus_category.dart';
@@ -8,26 +7,31 @@ import '../theme/lotus_theme.dart';
 import '../utils/lotus_formatters.dart';
 import 'delete_transaction_dialog.dart';
 
-/// Quick-entry & Edit Bottom Sheet:
-/// - New transaction: 3-tap flow + automatic Crédito installment splitting (2x..24x).
-/// - Existing transaction: pre-filled edit mode + quick delete option.
+/// Ultra-fast Lotus 2.0 Quick-Entry & Edit Sheet:
+/// - Supports Despesa, Receita, and Transferência entre contas.
+/// - Giant hero amount input with 1-tap quick-increment chips (+10, +25, +50, +100).
+/// - 1-tap Category chips + direct Bank Account or Credit Card selection.
+/// - Smart Credit Card installment splitting + invoice month preview.
 class AddTransactionBottomSheet extends StatefulWidget {
   const AddTransactionBottomSheet({
     super.key,
     required this.store,
     this.existing,
     this.initialType = 'despesa',
+    this.initialCreditCardId,
   });
 
   final LotusStore store;
   final LotusTransaction? existing;
   final String initialType;
+  final String? initialCreditCardId;
 
   static Future<void> show(
     BuildContext context,
     LotusStore store, {
     LotusTransaction? existing,
     String initialType = 'despesa',
+    String? initialCreditCardId,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -37,6 +41,7 @@ class AddTransactionBottomSheet extends StatefulWidget {
         store: store,
         existing: existing,
         initialType: initialType,
+        initialCreditCardId: initialCreditCardId,
       ),
     );
   }
@@ -55,13 +60,16 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
   ];
 
   static const List<int> _installmentPresets = <int>[1, 2, 3, 6, 10, 12];
+  static const List<double> _quickAmounts = <double>[10, 25, 50, 100];
 
   late final TextEditingController _amountController;
   late final TextEditingController _descriptionController;
 
-  late String _selectedType;
+  late String _selectedType; // 'despesa', 'receita', 'transferencia'
   LotusCategory? _selectedCategory;
   late String _selectedAccountId;
+  late String _transferToAccountId;
+  String? _selectedCreditCardId;
   late String _selectedPaymentMethod;
   late DateTime _selectedDate;
   late bool _isRecurring;
@@ -69,15 +77,20 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
   String? _errorMessage;
 
   bool get _isEditing => widget.existing != null;
+  bool get _isTransfer => _selectedType == 'transferencia';
 
   bool get _showInstallmentSection =>
       !_isEditing &&
       _selectedType == 'despesa' &&
-      _selectedPaymentMethod == 'Crédito';
+      (_selectedPaymentMethod == 'Crédito' || _selectedCreditCardId != null);
 
   @override
   void initState() {
     super.initState();
+    final accounts = widget.store.accounts;
+    final defaultAcc = accounts.isNotEmpty ? accounts.first.id : 'acc_inter';
+    final secondAcc = accounts.length > 1 ? accounts[1].id : defaultAcc;
+
     final existing = widget.existing;
     if (existing != null) {
       _amountController = TextEditingController(
@@ -85,36 +98,49 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       );
       _descriptionController =
           TextEditingController(text: existing.description);
-      _selectedType = existing.type;
+      _selectedType = existing.type == 'transferencia'
+          ? 'transferencia'
+          : (existing.type == 'receita' ? 'receita' : 'despesa');
       _selectedAccountId = existing.accountId;
+      _transferToAccountId = existing.transferToAccountId ?? secondAcc;
+      _selectedCreditCardId = existing.creditCardId;
       _selectedPaymentMethod = _paymentMethods.contains(existing.paymentMethod)
           ? existing.paymentMethod
           : 'Pix';
       _selectedDate = existing.date;
       _isRecurring = existing.isRecurring;
 
-      final cats = widget.store.categoriesByType(_selectedType);
-      _selectedCategory = cats.cast<LotusCategory?>().firstWhere(
-            (c) =>
-                c != null &&
-                (c.id == existing.categoryId ||
-                    c.name == existing.categoryName),
-            orElse: () => cats.isNotEmpty ? cats.first : null,
-          );
+      if (!_isTransfer) {
+        final cats = widget.store.categoriesByType(_selectedType);
+        _selectedCategory = cats.cast<LotusCategory?>().firstWhere(
+              (c) =>
+                  c != null &&
+                  (c.id == existing.categoryId ||
+                      c.name == existing.categoryName),
+              orElse: () => cats.isNotEmpty ? cats.first : null,
+            );
+      }
     } else {
       _amountController = TextEditingController();
       _descriptionController = TextEditingController();
-      _selectedType =
-          widget.initialType == 'receita' ? 'receita' : 'despesa';
-      _selectedAccountId = widget.store.accounts.isNotEmpty
-          ? widget.store.accounts.first.id
-          : 'acc_inter';
-      _selectedPaymentMethod = 'Pix';
+      _selectedType = widget.initialType == 'receita'
+          ? 'receita'
+          : (widget.initialType == 'transferencia'
+              ? 'transferencia'
+              : 'despesa');
+      _selectedAccountId = defaultAcc;
+      _transferToAccountId = secondAcc;
+      _selectedCreditCardId =
+          _selectedType == 'despesa' ? widget.initialCreditCardId : null;
+      _selectedPaymentMethod =
+          _selectedCreditCardId != null ? 'Crédito' : 'Pix';
       _selectedDate = DateTime.now();
       _isRecurring = false;
-      final defaults = widget.store.categoriesByType(_selectedType);
-      if (defaults.isNotEmpty) {
-        _selectedCategory = defaults.first;
+      if (!_isTransfer) {
+        final defaults = widget.store.categoriesByType(_selectedType);
+        if (defaults.isNotEmpty) {
+          _selectedCategory = defaults.first;
+        }
       }
     }
   }
@@ -128,23 +154,42 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
 
   void _changeType(String newType) {
     if (_selectedType == newType) return;
-    final cats = widget.store.categoriesByType(newType);
     setState(() {
       _selectedType = newType;
-      _selectedCategory = cats.isNotEmpty ? cats.first : null;
-      if (newType != 'despesa') _installments = 1;
       _errorMessage = null;
+      if (newType == 'transferencia') {
+        _selectedCreditCardId = null;
+        _installments = 1;
+      } else {
+        final cats = widget.store.categoriesByType(newType);
+        _selectedCategory = cats.isNotEmpty ? cats.first : null;
+        if (newType != 'despesa') {
+          _selectedCreditCardId = null;
+          _installments = 1;
+        }
+      }
     });
+  }
+
+  void _addQuickAmount(double delta) {
+    final current = LotusFormatters.parseAmount(_amountController.text);
+    final next = current + delta;
+    _amountController.text = next.toStringAsFixed(2).replaceAll('.', ',');
+    setState(() => _errorMessage = null);
   }
 
   void _changePaymentMethod(String method) {
     setState(() {
       _selectedPaymentMethod = method;
-      if (method != 'Crédito') _installments = 1;
+      if (method != 'Crédito') {
+        _selectedCreditCardId = null;
+        _installments = 1;
+      }
     });
   }
 
   Future<void> _pickDate() async {
+    final p = context.lotus;
     final picked = await showDatePicker(
       context: context,
       initialDate: _selectedDate,
@@ -152,13 +197,7 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       lastDate: DateTime(2100),
       builder: (context, child) {
         return Theme(
-          data: LotusTheme.darkTheme.copyWith(
-            colorScheme: const ColorScheme.dark(
-              primary: LotusColors.primary,
-              surface: LotusColors.secondaryBackground,
-              onSurface: LotusColors.primaryText,
-            ),
-          ),
+          data: (p.isDark ? LotusTheme.darkTheme : LotusTheme.lightTheme),
           child: child!,
         );
       },
@@ -191,6 +230,29 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       setState(() => _errorMessage = 'Informe um valor maior que zero.');
       return;
     }
+
+    if (_isTransfer) {
+      if (_selectedAccountId == _transferToAccountId) {
+        setState(
+          () => _errorMessage = 'Escolha contas de origem e destino diferentes.',
+        );
+        return;
+      }
+      await widget.store.addTransfer(
+        fromAccountId: _selectedAccountId,
+        toAccountId: _transferToAccountId,
+        amount: amount,
+        date: _selectedDate,
+        description: _descriptionController.text,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Transferência registrada!')),
+      );
+      return;
+    }
+
     if (_selectedCategory == null) {
       setState(() => _errorMessage = 'Selecione uma categoria.');
       return;
@@ -208,17 +270,13 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
         paymentMethod: _selectedPaymentMethod,
         isRecurring: _isRecurring,
         accountId: _selectedAccountId,
+        creditCardId: _selectedCreditCardId,
+        clearCreditCard: _selectedCreditCardId == null,
       );
       if (!mounted) return;
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          behavior: SnackBarBehavior.floating,
-          margin: EdgeInsets.fromLTRB(16, 0, 16, 94),
-          backgroundColor: LotusColors.elevatedBackground,
-          content: Text('Lançamento atualizado!'),
-          duration: Duration(seconds: 2),
-        ),
+        const SnackBar(content: Text('Lançamento atualizado!')),
       );
       return;
     }
@@ -233,6 +291,7 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
       paymentMethod: _selectedPaymentMethod,
       isRecurring: count > 1 ? false : _isRecurring,
       accountId: _selectedAccountId,
+      creditCardId: _selectedCreditCardId,
       installments: count,
     );
 
@@ -243,208 +302,229 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
         : (_selectedType == 'receita'
             ? 'Receita lançada no Lotus!'
             : 'Despesa lançada no Lotus!');
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 94),
-        backgroundColor: _selectedType == 'receita'
-            ? LotusColors.secondary
-            : LotusColors.elevatedBackground,
-        content: Text(message),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
   Widget build(BuildContext context) {
-    final categories = widget.store.categoriesByType(_selectedType);
-    final accentColor = _selectedType == 'receita'
-        ? LotusColors.secondary
-        : LotusColors.primary;
+    final p = context.lotus;
     final viewInsets = MediaQuery.viewInsetsOf(context).bottom;
-    final parsedAmount = LotusFormatters.parseAmount(_amountController.text);
-    final existing = widget.existing;
+    final categories =
+        _isTransfer ? <LotusCategory>[] : widget.store.categoriesByType(_selectedType);
+    final accounts = widget.store.accounts;
+    final cards = widget.store.creditCards;
+
+    final accentColor = _selectedType == 'receita'
+        ? p.income
+        : (_isTransfer ? p.accent : p.expense);
+
+    final selectedCard = widget.store.creditCardById(_selectedCreditCardId);
+    final previewBillMonth = selectedCard != null
+        ? LotusFormatters.formatMonthYear(
+            selectedCard.invoiceMonthForPurchase(_selectedDate),
+          )
+        : null;
+
+    final now = DateTime.now();
+    final isToday = _selectedDate.year == now.year &&
+        _selectedDate.month == now.month &&
+        _selectedDate.day == now.day;
+    final yesterday = now.subtract(const Duration(days: 1));
+    final isYesterday = _selectedDate.year == yesterday.year &&
+        _selectedDate.month == yesterday.month &&
+        _selectedDate.day == yesterday.day;
+
+    final saveLabel = _isEditing
+        ? 'Atualizar lançamento'
+        : (_isTransfer
+            ? 'Confirmar transferência'
+            : (_showInstallmentSection && _installments > 1
+                ? 'Salvar em ${_installments}x'
+                : (_selectedType == 'receita'
+                    ? 'Salvar receita'
+                    : 'Salvar despesa')));
 
     return Padding(
       padding: EdgeInsets.only(bottom: viewInsets),
       child: Container(
-        decoration: const BoxDecoration(
-          color: LotusColors.secondaryBackground,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.92,
+        ),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
           border: Border(
-            top: BorderSide(color: LotusColors.border),
-            left: BorderSide(color: LotusColors.border),
-            right: BorderSide(color: LotusColors.border),
+            top: BorderSide(color: p.border),
+            left: BorderSide(color: p.border),
+            right: BorderSide(color: p.border),
           ),
         ),
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 22),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Center(
                   child: Container(
                     width: 40,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF333333),
+                      color: p.border,
                       borderRadius: BorderRadius.circular(4),
                     ),
                   ),
                 ),
+                const SizedBox(height: 12),
 
-                if (_isEditing) ...<Widget>[
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          const Text(
-                            'Editar lançamento',
-                            style: TextStyle(
-                              color: LotusColors.primaryText,
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          if (existing != null &&
-                              existing.isInstallment) ...<Widget>[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color:
-                                    LotusColors.primary.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: LotusColors.primary
-                                      .withValues(alpha: 0.45),
-                                ),
-                              ),
-                              child: Text(
-                                'Parcela ${existing.installmentLabel}',
-                                style: const TextStyle(
-                                  color: LotusColors.primary,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                // Header
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Text(
+                      _isEditing ? 'Editar lançamento' : 'Novo lançamento',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
                       ),
+                    ),
+                    if (_isEditing)
                       IconButton(
                         onPressed: _deleteExisting,
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        color: LotusColors.primary,
+                        icon: Icon(Icons.delete_outline_rounded,
+                            color: p.expense),
                         tooltip: 'Excluir lançamento',
                       ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 14),
-
-                // Despesa / Receita ChoiceChips
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: _TypePill(
-                        label: 'Despesa',
-                        icon: Icons.arrow_downward_rounded,
-                        selected: _selectedType == 'despesa',
-                        activeColor: LotusColors.primary,
-                        onTap: () => _changeType('despesa'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _TypePill(
-                        label: 'Receita',
-                        icon: Icons.arrow_upward_rounded,
-                        selected: _selectedType == 'receita',
-                        activeColor: LotusColors.secondary,
-                        onTap: () => _changeType('receita'),
-                      ),
-                    ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
 
-                // Focused numeric amount input
+                // Type segmented pills: Despesa | Receita | Transferência
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 6,
-                  ),
+                  padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    color: LotusColors.primaryBackground,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: accentColor.withValues(alpha: 0.45),
-                    ),
+                    color: p.surfaceElevated,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: p.border),
                   ),
                   child: Row(
                     children: <Widget>[
-                      Text(
-                        'R\$',
-                        style: TextStyle(
-                          color: accentColor,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      _TypePill(
+                        label: 'Despesa',
+                        selected: _selectedType == 'despesa',
+                        activeColor: p.expense,
+                        onTap: () => _changeType('despesa'),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: _amountController,
-                          autofocus: !_isEditing,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          inputFormatters: <TextInputFormatter>[
-                            FilteringTextInputFormatter.allow(
-                              RegExp(r'[0-9.,]'),
-                            ),
-                          ],
-                          onChanged: (_) {
-                            setState(() => _errorMessage = null);
-                          },
-                          style: const TextStyle(
-                            color: LotusColors.primaryText,
-                            fontSize: 30,
-                            fontWeight: FontWeight.w700,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: '0,00',
-                            helperText: _showInstallmentSection &&
-                                    _installments > 1
-                                ? 'Valor total da compra (dividido em ${_installments}x)'
-                                : null,
-                            helperStyle: const TextStyle(
-                              color: LotusColors.secondaryText,
-                              fontSize: 11,
-                            ),
-                            hintStyle: const TextStyle(
-                              color: LotusColors.mutedText,
-                              fontSize: 30,
+                      _TypePill(
+                        label: 'Receita',
+                        selected: _selectedType == 'receita',
+                        activeColor: p.income,
+                        onTap: () => _changeType('receita'),
+                      ),
+                      if (!_isEditing)
+                        _TypePill(
+                          label: 'Transferir',
+                          selected: _selectedType == 'transferencia',
+                          activeColor: p.accent,
+                          onTap: () => _changeType('transferencia'),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Giant Fast Amount Input + 1-tap quick chips
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  decoration: BoxDecoration(
+                    color: p.surfaceElevated,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: accentColor.withValues(alpha: 0.45),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            'R\$',
+                            style: TextStyle(
+                              color: accentColor,
+                              fontSize: 22,
                               fontWeight: FontWeight.w700,
                             ),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 8),
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: _amountController,
+                              autofocus: !_isEditing,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 32,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -1,
+                                fontFeatures: LotusColors.tabularFigures,
+                              ),
+                              decoration: InputDecoration(
+                                hintText: '0,00',
+                                hintStyle: TextStyle(
+                                  color: p.textMuted.withValues(alpha: 0.5),
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: _quickAmounts.map((val) {
+                          return Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 3),
+                              child: InkWell(
+                                onTap: () => _addQuickAmount(val),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 6),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: p.surface,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: p.border),
+                                  ),
+                                  child: Text(
+                                    '+R\$ ${val.toInt()}',
+                                    style: TextStyle(
+                                      color: p.textSecondary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: LotusColors.tabularFigures,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
                       ),
                     ],
                   ),
@@ -454,402 +534,459 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
                   const SizedBox(height: 8),
                   Text(
                     _errorMessage!,
-                    style: const TextStyle(
-                      color: LotusColors.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+                    style: TextStyle(
+                      color: p.expense,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
+
                 const SizedBox(height: 16),
 
-                // Quick Category Picker
-                const Text(
-                  'Categoria',
-                  style: TextStyle(
-                    color: LotusColors.secondaryText,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                // Transfer Mode: From Account -> To Account
+                if (_isTransfer) ...<Widget>[
+                  Text(
+                    'Conta de origem',
+                    style: TextStyle(
+                      color: p.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 78,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: categories.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (_, index) {
-                      final cat = categories[index];
-                      final isSelected = _selectedCategory?.id == cat.id;
-                      return GestureDetector(
-                        onTap: () {
-                          HapticFeedback.lightImpact();
-                          setState(() {
-                            _selectedCategory = cat;
-                            _errorMessage = null;
-                          });
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          width: 78,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 8,
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: accounts.map((acc) {
+                      final selected = _selectedAccountId == acc.id;
+                      return ChoiceChip(
+                        avatar: Text(acc.icon),
+                        label: Text(acc.name),
+                        selected: selected,
+                        selectedColor: p.accent.withValues(alpha: 0.2),
+                        backgroundColor: p.surfaceElevated,
+                        labelStyle: TextStyle(
+                          color: selected ? p.accent : p.textPrimary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5,
+                        ),
+                        side: BorderSide(
+                          color: selected ? p.accent : p.border,
+                        ),
+                        onSelected: (_) =>
+                            setState(() => _selectedAccountId = acc.id),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Conta de destino',
+                    style: TextStyle(
+                      color: p.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: accounts.map((acc) {
+                      final selected = _transferToAccountId == acc.id;
+                      return ChoiceChip(
+                        avatar: Text(acc.icon),
+                        label: Text(acc.name),
+                        selected: selected,
+                        selectedColor: p.primary.withValues(alpha: 0.2),
+                        backgroundColor: p.surfaceElevated,
+                        labelStyle: TextStyle(
+                          color: selected ? p.primary : p.textPrimary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5,
+                        ),
+                        side: BorderSide(
+                          color: selected ? p.primary : p.border,
+                        ),
+                        onSelected: (_) =>
+                            setState(() => _transferToAccountId = acc.id),
+                      );
+                    }).toList(),
+                  ),
+                ] else ...<Widget>[
+                  // Categories 1-tap horizontal strip
+                  Text(
+                    'Categoria',
+                    style: TextStyle(
+                      color: p.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 40,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: categories.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (_, idx) {
+                        final cat = categories[idx];
+                        final selected = _selectedCategory?.id == cat.id;
+                        return ChoiceChip(
+                          avatar: Text(cat.icon,
+                              style: const TextStyle(fontSize: 14)),
+                          label: Text(cat.name),
+                          selected: selected,
+                          selectedColor: cat.color.withValues(alpha: 0.22),
+                          backgroundColor: p.surfaceElevated,
+                          labelStyle: TextStyle(
+                            color: selected ? cat.color : p.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
                           ),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? cat.color.withValues(alpha: 0.16)
-                                : LotusColors.primaryBackground,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: isSelected
-                                  ? cat.color
-                                  : LotusColors.border,
-                              width: isSelected ? 1.8 : 1,
+                          side: BorderSide(
+                            color: selected ? cat.color : p.border,
+                          ),
+                          onSelected: (_) =>
+                              setState(() => _selectedCategory = cat),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Payment Method pills
+                  Text(
+                    'Forma de pagamento',
+                    style: TextStyle(
+                      color: p.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: _paymentMethods.map((method) {
+                      final selected = _selectedPaymentMethod == method;
+                      return Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: InkWell(
+                            onTap: () => _changePaymentMethod(method),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? p.primary.withValues(alpha: 0.16)
+                                    : p.surfaceElevated,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: selected ? p.primary : p.border,
+                                ),
+                              ),
+                              child: Text(
+                                method,
+                                style: TextStyle(
+                                  color:
+                                      selected ? p.primary : p.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: <Widget>[
-                              Text(
-                                cat.icon,
-                                style: const TextStyle(fontSize: 22),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+
+                  // Credit Cards selector when paying with Crédito on Despesa
+                  if (_selectedType == 'despesa' &&
+                      _selectedPaymentMethod == 'Crédito' &&
+                      cards.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        Text(
+                          'Cartão de crédito',
+                          style: TextStyle(
+                            color: p.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (previewBillMonth != null)
+                          Text(
+                            'Fatura: $previewBillMonth',
+                            style: TextStyle(
+                              color: p.accent,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 38,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: cards.length + 1,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          if (idx == 0) {
+                            final selected = _selectedCreditCardId == null;
+                            return ChoiceChip(
+                              label: const Text('Sem cartão específico'),
+                              selected: selected,
+                              selectedColor: p.surfaceElevated,
+                              backgroundColor: p.surfaceElevated,
+                              labelStyle: TextStyle(
+                                color:
+                                    selected ? p.textPrimary : p.textSecondary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
                               ),
-                              const SizedBox(height: 4),
+                              side: BorderSide(
+                                color: selected ? p.primary : p.border,
+                              ),
+                              onSelected: (_) => setState(
+                                () => _selectedCreditCardId = null,
+                              ),
+                            );
+                          }
+                          final card = cards[idx - 1];
+                          final selected = _selectedCreditCardId == card.id;
+                          return ChoiceChip(
+                            avatar: Icon(
+                              Icons.credit_card_rounded,
+                              size: 15,
+                              color: selected ? Colors.white : card.color,
+                            ),
+                            label: Text(card.name),
+                            selected: selected,
+                            selectedColor: card.color,
+                            backgroundColor: p.surfaceElevated,
+                            labelStyle: TextStyle(
+                              color: selected ? Colors.white : p.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            side: BorderSide(
+                              color: selected ? card.color : p.border,
+                            ),
+                            onSelected: (_) => setState(() {
+                              _selectedCreditCardId = card.id;
+                              _selectedAccountId = card.linkedAccountId;
+                            }),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+
+                  // Installments presets (1x..12x)
+                  if (_showInstallmentSection) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Parcelamento',
+                      style: TextStyle(
+                        color: p.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: _installmentPresets.map((qty) {
+                        final selected = _installments == qty;
+                        return Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                            child: InkWell(
+                              onTap: () =>
+                                  setState(() => _installments = qty),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? p.accent
+                                      : p.surfaceElevated,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: selected ? p.accent : p.border,
+                                  ),
+                                ),
+                                child: Text(
+                                  '${qty}x',
+                                  style: TextStyle(
+                                    color: selected
+                                        ? Colors.white
+                                        : p.textSecondary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+
+                  // Account selector (when not using a dedicated credit card)
+                  if (_selectedCreditCardId == null &&
+                      accounts.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 14),
+                    Text(
+                      'Conta bancária',
+                      style: TextStyle(
+                        color: p.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 38,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: accounts.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          final acc = accounts[idx];
+                          final selected = _selectedAccountId == acc.id;
+                          return ChoiceChip(
+                            avatar: Text(acc.icon,
+                                style: const TextStyle(fontSize: 13)),
+                            label: Text(acc.name),
+                            selected: selected,
+                            selectedColor: acc.color.withValues(alpha: 0.2),
+                            backgroundColor: p.surfaceElevated,
+                            labelStyle: TextStyle(
+                              color: selected ? acc.color : p.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            side: BorderSide(
+                              color: selected ? acc.color : p.border,
+                            ),
+                            onSelected: (_) =>
+                                setState(() => _selectedAccountId = acc.id),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ],
+
+                const SizedBox(height: 14),
+
+                // Fast Date pills + Description
+                Row(
+                  children: <Widget>[
+                    _DateChip(
+                      label: 'Hoje',
+                      selected: isToday,
+                      onTap: () =>
+                          setState(() => _selectedDate = DateTime.now()),
+                    ),
+                    const SizedBox(width: 6),
+                    _DateChip(
+                      label: 'Ontem',
+                      selected: isYesterday,
+                      onTap: () => setState(() => _selectedDate = yesterday),
+                    ),
+                    const SizedBox(width: 6),
+                    _DateChip(
+                      label: (!isToday && !isYesterday)
+                          ? LotusFormatters.formatShortDate(_selectedDate)
+                          : 'Data',
+                      selected: !isToday && !isYesterday,
+                      icon: Icons.calendar_today_rounded,
+                      onTap: _pickDate,
+                    ),
+                    const Spacer(),
+                    if (!_isTransfer && _installments <= 1)
+                      InkWell(
+                        onTap: () =>
+                            setState(() => _isRecurring = !_isRecurring),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _isRecurring
+                                ? p.primary.withValues(alpha: 0.16)
+                                : p.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: _isRecurring ? p.primary : p.border,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.repeat_rounded,
+                                size: 14,
+                                color:
+                                    _isRecurring ? p.primary : p.textSecondary,
+                              ),
+                              const SizedBox(width: 4),
                               Text(
-                                cat.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                'Fixa',
                                 style: TextStyle(
-                                  color: isSelected
-                                      ? LotusColors.primaryText
-                                      : LotusColors.secondaryText,
-                                  fontSize: 11,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
+                                  color: _isRecurring
+                                      ? p.primary
+                                      : p.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Account / Bank selector
-                const Text(
-                  'Conta / Banco',
-                  style: TextStyle(
-                    color: LotusColors.secondaryText,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: widget.store.accounts.map((acc) {
-                    final selected = _selectedAccountId == acc.id;
-                    return ChoiceChip(
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: acc.color,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(acc.name),
-                        ],
                       ),
-                      selected: selected,
-                      showCheckmark: false,
-                      selectedColor: LotusColors.elevatedBackground,
-                      backgroundColor: LotusColors.primaryBackground,
-                      side: BorderSide(
-                        color: selected ? acc.color : LotusColors.border,
-                      ),
-                      labelStyle: TextStyle(
-                        color: selected
-                            ? LotusColors.primaryText
-                            : LotusColors.secondaryText,
-                        fontSize: 12,
-                        fontWeight:
-                            selected ? FontWeight.w600 : FontWeight.w400,
-                      ),
-                      onSelected: (_) =>
-                          setState(() => _selectedAccountId = acc.id),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-
-                // Payment Method ChoiceChips
-                const Text(
-                  'Forma de pagamento',
-                  style: TextStyle(
-                    color: LotusColors.secondaryText,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: _paymentMethods.map((method) {
-                    final selected = _selectedPaymentMethod == method;
-                    return ChoiceChip(
-                      label: Text(method),
-                      selected: selected,
-                      showCheckmark: false,
-                      selectedColor: accentColor,
-                      backgroundColor: LotusColors.primaryBackground,
-                      side: BorderSide(
-                        color: selected ? accentColor : LotusColors.border,
-                      ),
-                      labelStyle: TextStyle(
-                        color: selected
-                            ? LotusColors.primaryText
-                            : LotusColors.secondaryText,
-                        fontSize: 12,
-                        fontWeight:
-                            selected ? FontWeight.w600 : FontWeight.w400,
-                      ),
-                      onSelected: (_) => _changePaymentMethod(method),
-                    );
-                  }).toList(),
-                ),
-
-                // Credit Installments Selector (only for new Crédito expenses)
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOut,
-                  child: !_showInstallmentSection
-                      ? const SizedBox.shrink()
-                      : Padding(
-                          padding: const EdgeInsets.only(top: 14),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: LotusColors.primaryBackground,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: LotusColors.border),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: <Widget>[
-                                    const Text(
-                                      'Parcelamento no Crédito',
-                                      style: TextStyle(
-                                        color: LotusColors.secondaryText,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        _StepperButton(
-                                          icon: Icons.remove_rounded,
-                                          enabled: _installments > 1,
-                                          onTap: () => setState(
-                                            () => _installments =
-                                                (_installments - 1).clamp(1, 24),
-                                          ),
-                                        ),
-                                        Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                          ),
-                                          child: Text(
-                                            '${_installments}x',
-                                            style: const TextStyle(
-                                              color: LotusColors.primaryText,
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                        _StepperButton(
-                                          icon: Icons.add_rounded,
-                                          enabled: _installments < 24,
-                                          onTap: () => setState(
-                                            () => _installments =
-                                                (_installments + 1).clamp(1, 24),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: _installmentPresets.map((n) {
-                                    final active = _installments == n;
-                                    return GestureDetector(
-                                      onTap: () =>
-                                          setState(() => _installments = n),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: active
-                                              ? LotusColors.primary
-                                              : LotusColors.secondaryBackground,
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          border: Border.all(
-                                            color: active
-                                                ? LotusColors.primary
-                                                : LotusColors.border,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          n == 1 ? 'À vista' : '${n}x',
-                                          style: TextStyle(
-                                            color: active
-                                                ? LotusColors.primaryText
-                                                : LotusColors.secondaryText,
-                                            fontSize: 12,
-                                            fontWeight: active
-                                                ? FontWeight.w700
-                                                : FontWeight.w500,
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                                if (_installments > 1) ...<Widget>[
-                                  const SizedBox(height: 10),
-                                  _InstallmentPreview(
-                                    totalAmount: parsedAmount,
-                                    installments: _installments,
-                                    startDate: _selectedDate,
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                ),
-                const SizedBox(height: 16),
-
-                // Optional description + Auto-filled Date picker chip
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        controller: _descriptionController,
-                        style: const TextStyle(
-                          color: LotusColors.primaryText,
-                          fontSize: 14,
-                        ),
-                        decoration: const InputDecoration(
-                          hintText: 'Descrição (opcional)',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    InkWell(
-                      onTap: _pickDate,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 13,
-                        ),
-                        decoration: BoxDecoration(
-                          color: LotusColors.primaryBackground,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: LotusColors.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            const Icon(
-                              Icons.calendar_today_rounded,
-                              size: 15,
-                              color: LotusColors.secondaryText,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              LotusFormatters.formatShortDate(_selectedDate),
-                              style: const TextStyle(
-                                color: LotusColors.primaryText,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
                   ],
                 ),
+                const SizedBox(height: 12),
 
-                if (!(_showInstallmentSection && _installments > 1) &&
-                    !(existing?.isInstallment ?? false)) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      const Text(
-                        'Lançamento recorrente (mensal)',
-                        style: TextStyle(
-                          color: LotusColors.secondaryText,
-                          fontSize: 13,
-                        ),
-                      ),
-                      Switch(
-                        value: _isRecurring,
-                        activeTrackColor: accentColor,
-                        activeThumbColor: LotusColors.primaryText,
-                        inactiveTrackColor: LotusColors.primaryBackground,
-                        onChanged: (v) => setState(() => _isRecurring = v),
-                      ),
-                    ],
+                TextField(
+                  controller: _descriptionController,
+                  textCapitalization: TextCapitalization.sentences,
+                  style: TextStyle(color: p.textPrimary, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: _isTransfer
+                        ? 'Descrição opcional (ex.: Reserva)'
+                        : 'Descrição (ex.: Mercado, Uber, Almoço...)',
+                    prefixIcon: Icon(Icons.edit_note_rounded,
+                        color: p.textMuted, size: 20),
                   ),
-                ],
-                const SizedBox(height: 14),
+                ),
+                const SizedBox(height: 16),
 
-                // Primary Save / Update Button
                 SizedBox(
-                  height: 52,
+                  height: 50,
                   child: FilledButton(
                     onPressed: _save,
                     style: FilledButton.styleFrom(
                       backgroundColor: accentColor,
-                      foregroundColor: LotusColors.primaryText,
+                      foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(16),
                       ),
                     ),
                     child: Text(
-                      _isEditing
-                          ? 'Atualizar lançamento'
-                          : (_showInstallmentSection && _installments > 1
-                              ? 'Salvar em ${_installments}x'
-                              : 'Salvar lançamento'),
+                      saveLabel,
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -866,149 +1003,86 @@ class _AddTransactionBottomSheetState extends State<AddTransactionBottomSheet> {
   }
 }
 
-class _InstallmentPreview extends StatelessWidget {
-  const _InstallmentPreview({
-    required this.totalAmount,
-    required this.installments,
-    required this.startDate,
-  });
-
-  final double totalAmount;
-  final int installments;
-  final DateTime startDate;
-
-  @override
-  Widget build(BuildContext context) {
-    final endDate =
-        LotusFormatters.addMonthsClamped(startDate, installments - 1);
-    final perMonth = totalAmount > 0
-        ? LotusFormatters.splitInstallmentAmounts(totalAmount, installments)
-            .last
-        : 0.0;
-    final rangeText =
-        '${LotusFormatters.formatMonthYear(startDate)} → ${LotusFormatters.formatMonthYear(endDate)}';
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: LotusColors.primary.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: LotusColors.primary.withValues(alpha: 0.3),
-        ),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              totalAmount > 0
-                  ? '${installments}x de ${LotusFormatters.formatCurrency(perMonth)}'
-                  : '${installments}x mensais automáticas',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: LotusColors.primaryText,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            rangeText,
-            style: const TextStyle(
-              color: LotusColors.secondaryText,
-              fontSize: 11,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StepperButton extends StatelessWidget {
-  const _StepperButton({
-    required this.icon,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: enabled ? onTap : null,
-      child: Container(
-        width: 26,
-        height: 26,
-        decoration: BoxDecoration(
-          color: LotusColors.secondaryBackground,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: LotusColors.border),
-        ),
-        child: Icon(
-          icon,
-          size: 16,
-          color: enabled ? LotusColors.primaryText : LotusColors.mutedText,
-        ),
-      ),
-    );
-  }
-}
-
 class _TypePill extends StatelessWidget {
   const _TypePill({
     required this.label,
-    required this.icon,
     required this.selected,
     required this.activeColor,
     required this.onTap,
   });
 
   final String label;
-  final IconData icon;
   final bool selected;
   final Color activeColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(vertical: 11),
-        decoration: BoxDecoration(
-          color: selected ? activeColor : LotusColors.primaryBackground,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected ? activeColor : LotusColors.border,
+    final p = context.lotus;
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? activeColor : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Colors.white : p.textSecondary,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DateChip extends StatelessWidget {
+  const _DateChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.lotus;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? p.primary.withValues(alpha: 0.16) : p.surfaceElevated,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: selected ? p.primary : p.border),
+        ),
         child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(
-              icon,
-              size: 16,
-              color: selected
-                  ? LotusColors.primaryText
-                  : LotusColors.secondaryText,
-            ),
-            const SizedBox(width: 6),
+            if (icon != null) ...<Widget>[
+              Icon(icon,
+                  size: 13, color: selected ? p.primary : p.textSecondary),
+              const SizedBox(width: 4),
+            ],
             Text(
               label,
               style: TextStyle(
-                color: selected
-                    ? LotusColors.primaryText
-                    : LotusColors.secondaryText,
-                fontSize: 14,
+                color: selected ? p.primary : p.textSecondary,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
             ),

@@ -3,11 +3,15 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // Each authenticated user can only read/write their own profile,
-    // accounts, categories, transactions, and goals (100% private per user).
+    // accounts, credit cards, categories, transactions, and goals (100% private per user).
     match /users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
 
       match /accounts/{accountId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+
+      match /credit_cards/{cardId} {
         allow read, write: if request.auth != null && request.auth.uid == userId;
       }
 

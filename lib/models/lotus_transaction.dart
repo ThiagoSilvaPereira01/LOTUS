@@ -18,10 +18,17 @@ class LotusTransaction {
     this.installmentGroupId,
     this.installmentNumber,
     this.installmentTotal,
+    this.creditCardId,
+    this.billMonth,
+    this.transferToAccountId,
+    this.externalId,
+    this.isPaid = true,
   });
 
   final String id;
-  final String type; // "receita" or "despesa"
+
+  /// "receita", "despesa", "transferencia", or "pagamento_fatura"
+  final String type;
   final double amount;
   final String categoryId;
   final String categoryName;
@@ -29,15 +36,27 @@ class LotusTransaction {
   final Color categoryColor;
   final String description;
   final DateTime date;
-  final String paymentMethod; // "Pix", "Crédito", "Débito", "Dinheiro"
+  final String paymentMethod; // "Pix", "Crédito", "Débito", "Dinheiro", "Transferência"
   final bool isRecurring;
   final String accountId;
   final String? installmentGroupId;
   final int? installmentNumber;
   final int? installmentTotal;
 
+  /// Lotus 2.0: dedicated credit card, invoice month, transfer & Open Finance fields
+  final String? creditCardId;
+  final String? billMonth; // "YYYY-MM"
+  final String? transferToAccountId;
+  final String? externalId;
+  final bool isPaid;
+
   bool get isIncome => type == 'receita';
   bool get isExpense => type == 'despesa';
+  bool get isTransfer => type == 'transferencia';
+  bool get isBillPayment => type == 'pagamento_fatura';
+  bool get hasCreditCard => creditCardId != null && creditCardId!.isNotEmpty;
+  bool get isOpenFinanceSynced => externalId != null && externalId!.isNotEmpty;
+
   bool get isInstallment =>
       installmentTotal != null && installmentTotal! > 1;
 
@@ -60,6 +79,12 @@ class LotusTransaction {
     String? installmentGroupId,
     int? installmentNumber,
     int? installmentTotal,
+    String? creditCardId,
+    String? billMonth,
+    String? transferToAccountId,
+    String? externalId,
+    bool? isPaid,
+    bool clearCreditCard = false,
   }) {
     return LotusTransaction(
       id: id ?? this.id,
@@ -77,6 +102,12 @@ class LotusTransaction {
       installmentGroupId: installmentGroupId ?? this.installmentGroupId,
       installmentNumber: installmentNumber ?? this.installmentNumber,
       installmentTotal: installmentTotal ?? this.installmentTotal,
+      creditCardId:
+          clearCreditCard ? null : (creditCardId ?? this.creditCardId),
+      billMonth: clearCreditCard ? null : (billMonth ?? this.billMonth),
+      transferToAccountId: transferToAccountId ?? this.transferToAccountId,
+      externalId: externalId ?? this.externalId,
+      isPaid: isPaid ?? this.isPaid,
     );
   }
 
@@ -97,6 +128,11 @@ class LotusTransaction {
       'installment_group_id': installmentGroupId,
       'installment_number': installmentNumber,
       'installment_total': installmentTotal,
+      'credit_card_id': creditCardId,
+      'bill_month': billMonth,
+      'transfer_to_account_id': transferToAccountId,
+      'external_id': externalId,
+      'is_paid': isPaid,
     };
   }
 
@@ -105,7 +141,7 @@ class LotusTransaction {
     final amount = rawAmount is num ? rawAmount.toDouble() : 0.0;
 
     final rawColor = map['category_color'];
-    final colorInt = rawColor is int ? rawColor : 0xFFE50914;
+    final colorInt = rawColor is int ? rawColor : 0xFF10B981;
 
     final rawDate = map['date'];
     DateTime parsedDate;
@@ -136,6 +172,11 @@ class LotusTransaction {
       installmentGroupId: map['installment_group_id'] as String?,
       installmentNumber: rawInstNum is num ? rawInstNum.toInt() : null,
       installmentTotal: rawInstTot is num ? rawInstTot.toInt() : null,
+      creditCardId: map['credit_card_id'] as String?,
+      billMonth: map['bill_month'] as String?,
+      transferToAccountId: map['transfer_to_account_id'] as String?,
+      externalId: map['external_id'] as String?,
+      isPaid: map['is_paid'] as bool? ?? true,
     );
   }
 }

@@ -132,8 +132,9 @@ class _AuthPageState extends State<AuthPage> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Scaffold(
-      backgroundColor: LotusColors.primaryBackground,
+      backgroundColor: p.background,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -145,45 +146,41 @@ class _AuthPageState extends State<AuthPage> {
                 children: <Widget>[
                   const Align(
                     alignment: Alignment.centerLeft,
-                    child: LotusLogo(size: 34),
+                    child: LotusLogo(size: 36),
                   ),
                   const SizedBox(height: 20),
-                  const Text(
+                  Text(
                     'LOTUS',
                     style: TextStyle(
-                      color: LotusColors.primary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                      color: p.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
                       letterSpacing: 2.2,
                     ),
                   ),
                   const SizedBox(height: 6),
                   Text(
                     _isSignUp ? 'Crie sua conta' : 'Bem-vindo de volta',
-                    style: const TextStyle(
-                      color: LotusColors.primaryText,
+                    style: TextStyle(
+                      color: p.textPrimary,
                       fontSize: 28,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w800,
                       letterSpacing: -0.8,
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
-                    'Controle financeiro 100% manual e privado.',
-                    style: TextStyle(
-                      color: LotusColors.secondaryText,
-                      fontSize: 14,
-                    ),
+                  Text(
+                    'Suas contas, cartões, faturas e Open Finance em um só lugar.',
+                    style: TextStyle(color: p.textSecondary, fontSize: 14),
                   ),
                   const SizedBox(height: 28),
 
-                  // Minimal segmented toggle
                   Container(
-                    padding: const EdgeInsets.all(3),
+                    padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                      color: LotusColors.secondaryBackground,
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(color: LotusColors.border),
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: p.border),
                     ),
                     child: Row(
                       children: <Widget>[
@@ -218,7 +215,7 @@ class _AuthPageState extends State<AuthPage> {
                     TextField(
                       controller: _nameController,
                       textInputAction: TextInputAction.next,
-                      style: const TextStyle(color: LotusColors.primaryText),
+                      style: TextStyle(color: p.textPrimary),
                       decoration: const InputDecoration(
                         labelText: 'Nome',
                         hintText: 'Como quer ser chamado?',
@@ -231,7 +228,7 @@ class _AuthPageState extends State<AuthPage> {
                     controller: _emailController,
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
-                    style: const TextStyle(color: LotusColors.primaryText),
+                    style: TextStyle(color: p.textPrimary),
                     decoration: const InputDecoration(
                       labelText: 'E-mail',
                       hintText: 'voce@exemplo.com',
@@ -243,7 +240,7 @@ class _AuthPageState extends State<AuthPage> {
                     controller: _passwordController,
                     obscureText: _obscurePassword,
                     onSubmitted: (_) => _submit(),
-                    style: const TextStyle(color: LotusColors.primaryText),
+                    style: TextStyle(color: p.textPrimary),
                     decoration: InputDecoration(
                       labelText: 'Senha',
                       hintText: 'Mínimo 6 caracteres',
@@ -256,7 +253,7 @@ class _AuthPageState extends State<AuthPage> {
                               ? Icons.visibility_outlined
                               : Icons.visibility_off_outlined,
                           size: 18,
-                          color: LotusColors.mutedText,
+                          color: p.textMuted,
                         ),
                       ),
                     ),
@@ -268,7 +265,7 @@ class _AuthPageState extends State<AuthPage> {
                       child: TextButton(
                         onPressed: _isSubmitting ? null : _resetPassword,
                         style: TextButton.styleFrom(
-                          foregroundColor: LotusColors.mutedText,
+                          foregroundColor: p.textMuted,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 4,
                             vertical: 6,
@@ -286,10 +283,7 @@ class _AuthPageState extends State<AuthPage> {
                   if (_errorMessage != null) ...<Widget>[
                     Text(
                       _errorMessage!,
-                      style: const TextStyle(
-                        color: LotusColors.primary,
-                        fontSize: 12.5,
-                      ),
+                      style: TextStyle(color: p.expense, fontSize: 12.5),
                     ),
                     const SizedBox(height: 10),
                   ],
@@ -297,23 +291,20 @@ class _AuthPageState extends State<AuthPage> {
                   if (_infoMessage != null) ...<Widget>[
                     Text(
                       _infoMessage!,
-                      style: const TextStyle(
-                        color: LotusColors.secondary,
-                        fontSize: 12.5,
-                      ),
+                      style: TextStyle(color: p.income, fontSize: 12.5),
                     ),
                     const SizedBox(height: 10),
                   ],
 
                   SizedBox(
-                    height: 48,
+                    height: 50,
                     child: FilledButton(
                       onPressed: _isSubmitting ? null : _submit,
                       style: FilledButton.styleFrom(
-                        backgroundColor: LotusColors.primary,
-                        foregroundColor: LotusColors.primaryText,
+                        backgroundColor: p.primary,
+                        foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(14),
                         ),
                       ),
                       child: _isSubmitting
@@ -322,14 +313,14 @@ class _AuthPageState extends State<AuthPage> {
                               height: 18,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: LotusColors.primaryText,
+                                color: Colors.white,
                               ),
                             )
                           : Text(
                               _isSignUp ? 'Criar conta' : 'Entrar no Lotus',
                               style: const TextStyle(
                                 fontSize: 14.5,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                     ),
@@ -339,14 +330,14 @@ class _AuthPageState extends State<AuthPage> {
                   TextButton(
                     onPressed: widget.onContinueLocal,
                     style: TextButton.styleFrom(
-                      foregroundColor: LotusColors.secondaryText,
+                      foregroundColor: p.textSecondary,
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
                     child: const Text(
                       'Continuar no Modo Local (privado)',
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -373,26 +364,23 @@ class _ModeTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(vertical: 9),
         decoration: BoxDecoration(
-          color: selected
-              ? LotusColors.elevatedBackground
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          color: selected ? p.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Text(
           label,
           textAlign: TextAlign.center,
           style: TextStyle(
-            color: selected
-                ? LotusColors.primaryText
-                : LotusColors.mutedText,
+            color: selected ? Colors.white : p.textMuted,
             fontSize: 13,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            fontWeight: FontWeight.w700,
           ),
         ),
       ),

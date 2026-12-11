@@ -5,17 +5,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/lotus_account.dart';
 import '../models/lotus_category.dart';
+import '../models/lotus_credit_card.dart';
 import '../models/lotus_goal.dart';
 import '../models/lotus_transaction.dart';
 
 /// Persistence contract supporting both offline-first local storage
-/// and Firebase Firestore (`users/{uid}/accounts`, `categories`, `transactions`, `goals`).
+/// and Firebase Firestore (`users/{uid}/accounts`, `credit_cards`, `categories`,
+/// `transactions`, `goals`).
 abstract class LotusRepository {
   bool get isCloudSynced;
 
   Future<List<LotusAccount>> loadAccounts();
   Future<void> saveAccount(LotusAccount account);
   Future<void> deleteAccount(String accountId);
+
+  Future<List<LotusCreditCard>> loadCreditCards();
+  Future<void> saveCreditCard(LotusCreditCard card);
+  Future<void> deleteCreditCard(String cardId);
 
   Future<List<LotusCategory>> loadCategories();
   Future<void> saveCategory(LotusCategory category);
@@ -37,6 +43,7 @@ class LocalLotusRepository implements LotusRepository {
   final SharedPreferences _prefs;
 
   static const String _accountsKey = 'lotus_accounts_v1';
+  static const String _creditCardsKey = 'lotus_credit_cards_v1';
   static const String _categoriesKey = 'lotus_categories_v1';
   static const String _transactionsKey = 'lotus_transactions_v1';
   static const String _goalsKey = 'lotus_goals_v1';
@@ -76,6 +83,42 @@ class LocalLotusRepository implements LotusRepository {
     final current = await loadAccounts();
     current.removeWhere((a) => a.id == accountId);
     await _persistAccounts(current);
+  }
+
+  @override
+  Future<List<LotusCreditCard>> loadCreditCards() async {
+    final raw = _prefs.getString(_creditCardsKey);
+    if (raw == null || raw.isEmpty) return <LotusCreditCard>[];
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map(
+          (e) => LotusCreditCard.fromMap(Map<String, dynamic>.from(e as Map)),
+        )
+        .toList();
+  }
+
+  Future<void> _persistCreditCards(List<LotusCreditCard> cards) async {
+    final encoded = jsonEncode(cards.map((c) => c.toMap()).toList());
+    await _prefs.setString(_creditCardsKey, encoded);
+  }
+
+  @override
+  Future<void> saveCreditCard(LotusCreditCard card) async {
+    final current = await loadCreditCards();
+    final idx = current.indexWhere((c) => c.id == card.id);
+    if (idx >= 0) {
+      current[idx] = card;
+    } else {
+      current.add(card);
+    }
+    await _persistCreditCards(current);
+  }
+
+  @override
+  Future<void> deleteCreditCard(String cardId) async {
+    final current = await loadCreditCards();
+    current.removeWhere((c) => c.id == cardId);
+    await _persistCreditCards(current);
   }
 
   @override
@@ -206,6 +249,9 @@ class FirestoreLotusRepository implements LotusRepository {
   CollectionReference<Map<String, dynamic>> get _accountsCol =>
       _userDoc.collection('accounts');
 
+  CollectionReference<Map<String, dynamic>> get _creditCardsCol =>
+      _userDoc.collection('credit_cards');
+
   CollectionReference<Map<String, dynamic>> get _categoriesCol =>
       _userDoc.collection('categories');
 
@@ -231,6 +277,24 @@ class FirestoreLotusRepository implements LotusRepository {
   @override
   Future<void> deleteAccount(String accountId) async {
     await _accountsCol.doc(accountId).delete();
+  }
+
+  @override
+  Future<List<LotusCreditCard>> loadCreditCards() async {
+    final snap = await _creditCardsCol.get();
+    return snap.docs
+        .map((doc) => LotusCreditCard.fromMap(doc.data(), docId: doc.id))
+        .toList();
+  }
+
+  @override
+  Future<void> saveCreditCard(LotusCreditCard card) async {
+    await _creditCardsCol.doc(card.id).set(card.toMap());
+  }
+
+  @override
+  Future<void> deleteCreditCard(String cardId) async {
+    await _creditCardsCol.doc(cardId).delete();
   }
 
   @override

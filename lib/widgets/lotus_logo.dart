@@ -17,9 +17,15 @@ class LotusLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final paintWidget = CustomPaint(
       size: Size.square(size),
-      painter: _LotusPetalPainter(overrideColor: color),
+      painter: _LotusPetalPainter(
+        overrideColor: color,
+        bright: p.primaryBright,
+        main: p.primary,
+        deep: p.primaryDeep,
+      ),
     );
 
     if (!withGlow) return paintWidget;
@@ -32,13 +38,13 @@ class LotusLogo extends StatelessWidget {
         shape: BoxShape.circle,
         gradient: RadialGradient(
           colors: <Color>[
-            LotusColors.primary.withValues(alpha: 0.28),
-            LotusColors.primary.withValues(alpha: 0.04),
+            p.primary.withValues(alpha: 0.25),
+            p.primary.withValues(alpha: 0.04),
             Colors.transparent,
           ],
         ),
         border: Border.all(
-          color: LotusColors.primary.withValues(alpha: 0.35),
+          color: p.primary.withValues(alpha: 0.35),
         ),
       ),
       child: paintWidget,
@@ -47,9 +53,17 @@ class LotusLogo extends StatelessWidget {
 }
 
 class _LotusPetalPainter extends CustomPainter {
-  const _LotusPetalPainter({this.overrideColor});
+  const _LotusPetalPainter({
+    this.overrideColor,
+    required this.bright,
+    required this.main,
+    required this.deep,
+  });
 
   final Color? overrideColor;
+  final Color bright;
+  final Color main;
+  final Color deep;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -69,43 +83,38 @@ class _LotusPetalPainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: <Color>[
-            LotusColors.primaryBright.withValues(alpha: alpha),
-            LotusColors.primary.withValues(alpha: alpha),
-            LotusColors.primaryDeep.withValues(alpha: alpha),
+            bright.withValues(alpha: alpha),
+            main.withValues(alpha: alpha),
+            deep.withValues(alpha: alpha),
           ],
         ).createShader(Rect.fromLTWH(0, 0, w, h))
         ..style = PaintingStyle.fill;
     }
 
-    // Outer left petal
     final outerLeft = Path()
       ..moveTo(cx, baseY)
       ..cubicTo(w * 0.12, h * 0.80, w * 0.04, h * 0.56, w * 0.14, h * 0.42)
       ..cubicTo(w * 0.28, h * 0.50, w * 0.40, h * 0.66, cx, baseY)
       ..close();
 
-    // Outer right petal
     final outerRight = Path()
       ..moveTo(cx, baseY)
       ..cubicTo(w * 0.88, h * 0.80, w * 0.96, h * 0.56, w * 0.86, h * 0.42)
       ..cubicTo(w * 0.72, h * 0.50, w * 0.60, h * 0.66, cx, baseY)
       ..close();
 
-    // Inner left petal
     final innerLeft = Path()
       ..moveTo(cx, baseY)
       ..cubicTo(w * 0.24, h * 0.70, w * 0.20, h * 0.36, w * 0.33, h * 0.22)
       ..cubicTo(w * 0.46, h * 0.36, w * 0.49, h * 0.60, cx, baseY)
       ..close();
 
-    // Inner right petal
     final innerRight = Path()
       ..moveTo(cx, baseY)
       ..cubicTo(w * 0.76, h * 0.70, w * 0.80, h * 0.36, w * 0.67, h * 0.22)
       ..cubicTo(w * 0.54, h * 0.36, w * 0.51, h * 0.60, cx, baseY)
       ..close();
 
-    // Center crown petal
     final centerPetal = Path()
       ..moveTo(cx, baseY)
       ..cubicTo(w * 0.36, h * 0.60, w * 0.38, h * 0.28, cx, h * 0.10)
@@ -121,5 +130,5 @@ class _LotusPetalPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LotusPetalPainter oldDelegate) =>
-      oldDelegate.overrideColor != overrideColor;
+      oldDelegate.overrideColor != overrideColor || oldDelegate.main != main;
 }

@@ -1,13 +1,20 @@
 import 'dart:typed_data';
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:lotus/data/lotus_repository.dart';
 import 'package:lotus/main.dart';
+import 'package:lotus/models/lotus_credit_card.dart';
 import 'package:lotus/models/lotus_transaction.dart';
 import 'package:lotus/services/lotus_auth_service.dart';
 import 'package:lotus/services/lotus_update_service.dart';
+import 'package:lotus/services/pluggy_open_finance_service.dart';
 import 'package:lotus/state/lotus_store.dart';
+import 'package:lotus/theme/lotus_theme.dart';
 import 'package:lotus/utils/bank_statement_parser.dart';
 import 'package:lotus/utils/lotus_csv.dart';
 import 'package:lotus/utils/lotus_formatters.dart';
@@ -167,39 +174,49 @@ void main() {
     expect(find.text('Faturas'), findsOneWidget);
 
     // Switch analytics tabs: Contas -> Evolução -> Faturas -> Categorias
+    await tester.ensureVisible(find.text('Contas'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Contas'));
     await tester.pumpAndSettle();
     expect(find.text('Saldo por banco / conta'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Evolução'));
     await tester.tap(find.text('Evolução'));
     await tester.pumpAndSettle();
     expect(find.text('Últimos 6 meses'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Faturas'));
     await tester.tap(find.text('Faturas'));
     await tester.pumpAndSettle();
     expect(find.text('Taxa de economia do mês'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Categorias'));
     await tester.tap(find.text('Categorias'));
     await tester.pumpAndSettle();
 
     // Navigate forward 1 month -> apply pending recurring bills in 1 tap
+    await tester.ensureVisible(find.byTooltip('Próximo mês'));
     await tester.tap(find.byTooltip('Próximo mês'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Aplicar'));
     expect(find.text('Aplicar'), findsOneWidget);
     await tester.tap(find.text('Aplicar'));
     await tester.pumpAndSettle();
     expect(find.text('Aplicar'), findsNothing);
 
     // Back to current month
+    await tester.ensureVisible(find.byTooltip('Mês anterior'));
     await tester.tap(find.byTooltip('Mês anterior'));
     await tester.pumpAndSettle();
 
     // Toggle hideBalance
+    await tester.ensureVisible(find.byIcon(Icons.visibility_outlined));
     await tester.tap(find.byIcon(Icons.visibility_outlined));
     await tester.pumpAndSettle();
     expect(find.text('R\$ ••••••'), findsWidgets);
 
     // Open Quick-Add via "+ Despesa" and create 3x Crédito purchase
+    await tester.ensureVisible(find.text('Despesa'));
     await tester.tap(find.text('Despesa'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '300,00');
@@ -792,5 +809,222 @@ Extrato de Conta Corrente
     await tester.pumpAndSettle();
 
     expect(find.text('Saldo atual'), findsOneWidget);
+  });
+
+  test('LotusThemeController persists and toggles Light/Dark/System modes',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final ctrl = LotusThemeController(prefs);
+    expect(ctrl.themeMode, ThemeMode.dark);
+
+    await ctrl.toggleLightDark(Brightness.dark);
+    expect(ctrl.themeMode, ThemeMode.light);
+
+    final reloaded = LotusThemeController(prefs);
+    expect(reloaded.themeMode, ThemeMode.light);
+
+    await reloaded.setThemeMode(ThemeMode.system);
+    expect(LotusThemeController(prefs).themeMode, ThemeMode.system);
+  });
+
+  test(
+      'LotusStore handles transfers, credit cards, invoice closing day, and bill payment',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+    await store.clearAllTransactions();
+
+    final card = LotusCreditCard(
+      id: 'card_nu',
+      name: 'Nubank',
+      bankName: 'Nubank',
+      color: const Color(0xFF820AD1),
+      creditLimit: 5000,
+      closingDay: 20,
+      dueDay: 1,
+      linkedAccountId: 'acc_inter',
+    );
+    await store.saveCreditCard(card);
+
+    // Purchase before closing day -> same month bill
+    final decBill = card.invoiceMonthForPurchase(DateTime(2026, 12, 10));
+    expect(decBill, DateTime(2026, 12, 1));
+    // Purchase on/after closing day -> next month bill
+    final janBill = card.invoiceMonthForPurchase(DateTime(2026, 12, 22));
+    expect(janBill, DateTime(2027, 1, 1));
+
+    final food = store.categoriesByType('despesa').first;
+    await store.addTransaction(
+      type: 'despesa',
+      amount: 600,
+      category: food,
+      description: 'Jantar Especial',
+      date: DateTime(2026, 12, 10),
+      paymentMethod: 'Crédito',
+      isRecurring: false,
+      creditCardId: card.id,
+    );
+
+    expect(store.billTotalForCard(card.id, DateTime(2026, 12, 1)), 600);
+    expect(store.usedLimitForCard(card.id), 600);
+    expect(store.availableLimitForCard(card.id), 4400);
+    // Dedicated credit purchase doesn't debit checking account until bill is paid
+    expect(store.balanceForAccount('acc_inter'), 0);
+
+    // Pay credit card bill from Inter account
+    final paid = await store.payCreditCardBill(
+      cardId: card.id,
+      billMonth: DateTime(2026, 12, 1),
+      sourceAccountId: 'acc_inter',
+    );
+    expect(paid, 600);
+    expect(store.isCardBillPaid(card.id, DateTime(2026, 12, 1)), isTrue);
+    expect(store.usedLimitForCard(card.id), 0);
+    expect(store.balanceForAccount('acc_inter'), -600);
+
+    // Transfer between accounts does not inflate monthly income/expense
+    await store.addTransfer(
+      fromAccountId: 'acc_inter',
+      toAccountId: 'acc_mp',
+      amount: 250,
+      date: DateTime(2026, 12, 11),
+    );
+    expect(store.balanceForAccount('acc_inter'), -850);
+    expect(store.balanceForAccount('acc_mp'), 250);
+    expect(store.monthlyTotal(DateTime(2026, 12, 1), 'despesa'), 600);
+    expect(store.monthlyTotal(DateTime(2026, 12, 1), 'receita'), 0);
+  });
+
+  test('PluggyOpenFinanceService authenticates, auto-discovers items, and syncs without duplicates',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final store = LotusStore(
+      repository: LocalLotusRepository(prefs),
+      prefs: prefs,
+    );
+    await store.init();
+    await store.clearAllTransactions();
+
+    final mockClient = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/auth') {
+        return http.Response(jsonEncode({'apiKey': 'mock_api_key'}), 200);
+      }
+      if (path == '/v2/items') {
+        return http.Response(
+          jsonEncode({
+            'results': [
+              {
+                'id': 'item_nu_1',
+                'status': 'UPDATED',
+                'connector': {'name': 'Nubank'},
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (path == '/items/item_nu_1') {
+        return http.Response(
+          jsonEncode({
+            'id': 'item_nu_1',
+            'status': 'UPDATED',
+            'connector': {'name': 'Nubank'},
+          }),
+          200,
+        );
+      }
+      if (path == '/accounts') {
+        return http.Response(
+          jsonEncode({
+            'results': [
+              {
+                'id': 'ext_bank_1',
+                'type': 'BANK',
+                'subtype': 'CHECKING_ACCOUNT',
+                'name': 'Conta Nubank',
+                'balance': 2450.75,
+              },
+              {
+                'id': 'ext_card_1',
+                'type': 'CREDIT',
+                'subtype': 'CREDIT_CARD',
+                'name': 'Nubank Ultravioleta',
+                'balance': 820.40,
+                'number': '****1234',
+                'creditData': {
+                  'creditLimit': 12000,
+                  'brand': 'Mastercard',
+                  'balanceCloseDate': '2026-12-24T00:00:00.000Z',
+                  'balanceDueDate': '2027-01-01T00:00:00.000Z',
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (path == '/v2/transactions') {
+        final accId = request.url.queryParameters['accountId'];
+        if (accId == 'ext_bank_1') {
+          return http.Response(
+            jsonEncode({
+              'results': [
+                {
+                  'id': 'ext_tx_1',
+                  'type': 'DEBIT',
+                  'amount': -49.90,
+                  'description': 'IFOOD *RESTAURANTE',
+                  'date': '2026-12-08T12:00:00.000Z',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'results': [
+              {
+                'id': 'ext_tx_2',
+                'type': 'DEBIT',
+                'amount': 120.00,
+                'description': 'UBER *TRIP',
+                'date': '2026-12-09T18:00:00.000Z',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('Not found', 404);
+    });
+
+    final service = PluggyOpenFinanceService(prefs: prefs, client: mockClient);
+    await service.saveConfig(
+      const OpenFinanceConfig(
+        clientId: 'client_123',
+        clientSecret: 'secret_456',
+      ),
+    );
+
+    final firstSync = await store.syncWithPluggy(service);
+    expect(firstSync.accountsSynced, 1);
+    expect(firstSync.cardsSynced, 1);
+    expect(firstSync.transactionsImported, 2);
+    expect(firstSync.skippedDuplicates, 0);
+    expect(store.hasOpenFinanceAccounts, isTrue);
+
+    // Second sync should skip both existing transactions as duplicates
+    final secondSync = await store.syncWithPluggy(service);
+    expect(secondSync.transactionsImported, 0);
+    expect(secondSync.skippedDuplicates, 2);
   });
 }

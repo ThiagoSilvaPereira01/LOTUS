@@ -15,13 +15,14 @@ class MonthSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Container(
-      height: 34,
+      height: 36,
       padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(
-        color: LotusColors.secondaryBackground,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: LotusColors.border),
+        color: p.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: p.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -29,8 +30,8 @@ class MonthSelector extends StatelessWidget {
           IconButton(
             onPressed: () =>
                 onChanged(LotusFormatters.changeMonth(selectedMonth, -1)),
-            icon: const Icon(Icons.chevron_left_rounded, size: 17),
-            color: LotusColors.secondaryText,
+            icon: const Icon(Icons.chevron_left_rounded, size: 18),
+            color: p.textSecondary,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
             tooltip: 'Mês anterior',
@@ -39,8 +40,8 @@ class MonthSelector extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Text(
               LotusFormatters.formatMonthYear(selectedMonth),
-              style: const TextStyle(
-                color: LotusColors.primaryText,
+              style: TextStyle(
+                color: p.textPrimary,
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
               ),
@@ -49,8 +50,8 @@ class MonthSelector extends StatelessWidget {
           IconButton(
             onPressed: () =>
                 onChanged(LotusFormatters.changeMonth(selectedMonth, 1)),
-            icon: const Icon(Icons.chevron_right_rounded, size: 17),
-            color: LotusColors.secondaryText,
+            icon: const Icon(Icons.chevron_right_rounded, size: 18),
+            color: p.textSecondary,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
             tooltip: 'Próximo mês',

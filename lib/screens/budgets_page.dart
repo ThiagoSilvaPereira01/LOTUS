@@ -26,19 +26,20 @@ class _BudgetsPageState extends State<BudgetsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final store = widget.store;
     final hideBalance = store.hideBalance;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final hPad = constraints.maxWidth >= 760 ? 24.0 : 20.0;
+        final hPad = constraints.maxWidth >= 760 ? 24.0 : 18.0;
 
         return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 36),
+          padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 36),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              // Clean header
+              // Header
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: <Widget>[
@@ -47,10 +48,10 @@ class _BudgetsPageState extends State<BudgetsPage> {
                       _section == 0 ? 'Limites' : 'Metas',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: LotusColors.primaryText,
+                      style: TextStyle(
+                        color: p.textPrimary,
                         fontSize: 24,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
                         letterSpacing: -0.6,
                       ),
                     ),
@@ -74,15 +75,15 @@ class _BudgetsPageState extends State<BudgetsPage> {
                             AddEditGoalSheet.show(context, store);
                           }
                         },
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.add_rounded,
-                          color: LotusColors.primaryText,
+                          color: p.textPrimary,
                           size: 22,
                         ),
                         style: IconButton.styleFrom(
-                          backgroundColor: LotusColors.secondaryBackground,
-                          side: const BorderSide(color: LotusColors.border),
-                          fixedSize: const Size(34, 34),
+                          backgroundColor: p.surface,
+                          side: BorderSide(color: p.border),
+                          fixedSize: const Size(36, 36),
                           padding: EdgeInsets.zero,
                         ),
                         tooltip:
@@ -94,13 +95,13 @@ class _BudgetsPageState extends State<BudgetsPage> {
               ),
               const SizedBox(height: 16),
 
-              // Minimalist segmented switcher: Limites | Metas (Caixinhas)
+              // Segmented switcher: Limites mensais | Metas (Caixinhas)
               Container(
-                padding: const EdgeInsets.all(3),
+                padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
-                  color: LotusColors.secondaryBackground,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: LotusColors.border),
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: p.border),
                 ),
                 child: Row(
                   children: <Widget>[
@@ -134,6 +135,7 @@ class _BudgetsPageState extends State<BudgetsPage> {
     LotusStore store,
     bool hideBalance,
   ) {
+    final p = context.lotus;
     final expenseCategories = store.categoriesByType('despesa');
     var totalLimit = 0.0;
     var totalSpent = 0.0;
@@ -149,90 +151,99 @@ class _BudgetsPageState extends State<BudgetsPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         if (totalLimit > 0) ...<Widget>[
-          const SizedBox(height: 26),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              const Expanded(
-                child: Text(
-                  'Orçamento total do mês',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: LotusColors.secondaryText,
-                    fontSize: 13,
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: p.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'Orçamento total do mês',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '$overallPct% usado',
+                      style: TextStyle(
+                        color: overallProgress >= 0.9 ? p.expense : p.income,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: LotusColors.tabularFigures,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: <Widget>[
+                    SplitCurrencyText(
+                      value: totalSpent,
+                      fontSize: 30,
+                      fontWeight: FontWeight.w700,
+                      hide: hideBalance,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        hideBalance
+                            ? '/ R\$ ••••'
+                            : '/ ${LotusFormatters.formatCurrency(totalLimit)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.textMuted,
+                          fontSize: 14,
+                          fontFeatures: LotusColors.tabularFigures,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: overallProgress,
+                    minHeight: 6,
+                    backgroundColor: p.border,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      overallProgress >= 0.9 ? p.expense : p.primary,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '$overallPct% usado',
-                style: TextStyle(
-                  color: overallProgress >= 0.9
-                      ? LotusColors.primary
-                      : LotusColors.secondary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: LotusColors.tabularFigures,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: <Widget>[
-              SplitCurrencyText(
-                value: totalSpent,
-                fontSize: 32,
-                fontWeight: FontWeight.w600,
-                hide: hideBalance,
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  hideBalance
-                      ? '/ R\$ ••••'
-                      : '/ ${LotusFormatters.formatCurrency(totalLimit)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: LotusColors.mutedText,
-                    fontSize: 14,
-                    fontFeatures: LotusColors.tabularFigures,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: overallProgress,
-              minHeight: 4,
-              backgroundColor: LotusColors.border,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                overallProgress >= 0.9
-                    ? LotusColors.primary
-                    : LotusColors.primaryText,
-              ),
+              ],
             ),
           ),
         ],
-        const SizedBox(height: 26),
-        const Text(
+        const SizedBox(height: 20),
+        Text(
           'Por categoria (toque para editar)',
-          style: TextStyle(color: LotusColors.mutedText, fontSize: 12),
+          style: TextStyle(color: p.textMuted, fontSize: 12),
         ),
         const SizedBox(height: 10),
         Container(
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: LotusColors.secondaryBackground,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: LotusColors.border),
+            color: p.surface,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: p.border),
           ),
           child: Column(
             children: List<Widget>.generate(
@@ -245,7 +256,7 @@ class _BudgetsPageState extends State<BudgetsPage> {
                 final rawPct =
                     hasLimit ? (spent / cat.monthlyLimit * 100).round() : 0;
                 final isCritical = hasLimit && rawPct >= 90;
-                final barColor = isCritical ? LotusColors.primary : cat.color;
+                final barColor = isCritical ? p.expense : cat.color;
 
                 return Column(
                   children: <Widget>[
@@ -277,10 +288,10 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                       cat.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: LotusColors.primaryText,
+                                      style: TextStyle(
+                                        color: p.textPrimary,
                                         fontSize: 14,
-                                        fontWeight: FontWeight.w500,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
                                   ),
@@ -289,10 +300,10 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                     hideBalance
                                         ? 'R\$ ••••'
                                         : LotusFormatters.formatCurrency(spent),
-                                    style: const TextStyle(
-                                      color: LotusColors.primaryText,
+                                    style: TextStyle(
+                                      color: p.textPrimary,
                                       fontSize: 14,
-                                      fontWeight: FontWeight.w600,
+                                      fontWeight: FontWeight.w700,
                                       fontFeatures: LotusColors.tabularFigures,
                                     ),
                                   ),
@@ -303,9 +314,8 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                           ? '/ ••••'
                                           : '/ ${LotusFormatters.formatCurrency(cat.monthlyLimit)}',
                                       style: TextStyle(
-                                        color: isCritical
-                                            ? LotusColors.primary
-                                            : LotusColors.mutedText,
+                                        color:
+                                            isCritical ? p.expense : p.textMuted,
                                         fontSize: 12,
                                         fontFeatures:
                                             LotusColors.tabularFigures,
@@ -317,11 +327,11 @@ class _BudgetsPageState extends State<BudgetsPage> {
                               if (hasLimit) ...<Widget>[
                                 const SizedBox(height: 10),
                                 ClipRRect(
-                                  borderRadius: BorderRadius.circular(3),
+                                  borderRadius: BorderRadius.circular(4),
                                   child: LinearProgressIndicator(
                                     value: progress,
-                                    minHeight: 3.5,
-                                    backgroundColor: LotusColors.borderSubtle,
+                                    minHeight: 4.5,
+                                    backgroundColor: p.borderSubtle,
                                     valueColor:
                                         AlwaysStoppedAnimation<Color>(barColor),
                                   ),
@@ -333,12 +343,12 @@ class _BudgetsPageState extends State<BudgetsPage> {
                       ),
                     ),
                     if (index != expenseCategories.length - 1)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 16),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: Divider(
                           height: 1,
-                          thickness: 0.6,
-                          color: LotusColors.border,
+                          thickness: 0.7,
+                          color: p.borderSubtle,
                         ),
                       ),
                   ],
@@ -356,6 +366,7 @@ class _BudgetsPageState extends State<BudgetsPage> {
     LotusStore store,
     bool hideBalance,
   ) {
+    final p = context.lotus;
     final goals = store.goals;
     final totalSaved = store.totalGoalsSaved;
     final totalTarget = store.totalGoalsTarget;
@@ -367,101 +378,110 @@ class _BudgetsPageState extends State<BudgetsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SizedBox(height: 26),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            const Expanded(
-              child: Text(
-                'Total guardado nas caixinhas',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: LotusColors.secondaryText,
-                  fontSize: 13,
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: p.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      'Total guardado nas caixinhas',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: p.textSecondary, fontSize: 13),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$overallPct% da meta',
+                    style: TextStyle(
+                      color: p.income,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: LotusColors.tabularFigures,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: <Widget>[
+                  SplitCurrencyText(
+                    value: totalSaved,
+                    fontSize: 30,
+                    fontWeight: FontWeight.w700,
+                    color: p.income,
+                    decimalColor: p.income.withValues(alpha: 0.55),
+                    hide: hideBalance,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      hideBalance
+                          ? '/ R\$ ••••'
+                          : '/ ${LotusFormatters.formatCurrency(totalTarget)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: p.textMuted,
+                        fontSize: 14,
+                        fontFeatures: LotusColors.tabularFigures,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: overallProgress,
+                  minHeight: 6,
+                  backgroundColor: p.border,
+                  valueColor: AlwaysStoppedAnimation<Color>(p.income),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              '$overallPct% da meta',
-              style: const TextStyle(
-                color: LotusColors.secondary,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                fontFeatures: LotusColors.tabularFigures,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: <Widget>[
-            SplitCurrencyText(
-              value: totalSaved,
-              fontSize: 32,
-              fontWeight: FontWeight.w600,
-              color: LotusColors.secondary,
-              decimalColor: LotusColors.secondary.withValues(alpha: 0.55),
-              hide: hideBalance,
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                hideBalance
-                    ? '/ R\$ ••••'
-                    : '/ ${LotusFormatters.formatCurrency(totalTarget)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: LotusColors.mutedText,
-                  fontSize: 14,
-                  fontFeatures: LotusColors.tabularFigures,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(3),
-          child: LinearProgressIndicator(
-            value: overallProgress,
-            minHeight: 4,
-            backgroundColor: LotusColors.border,
-            valueColor:
-                const AlwaysStoppedAnimation<Color>(LotusColors.secondary),
+            ],
           ),
         ),
-        const SizedBox(height: 26),
-        const Text(
+        const SizedBox(height: 20),
+        Text(
           'Toque na meta para editar ou em "+ Aporte" para guardar',
-          style: TextStyle(color: LotusColors.mutedText, fontSize: 12),
+          style: TextStyle(color: p.textMuted, fontSize: 12),
         ),
         const SizedBox(height: 10),
         if (goals.isEmpty)
           Container(
             padding: const EdgeInsets.all(28),
             decoration: BoxDecoration(
-              color: LotusColors.secondaryBackground,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: LotusColors.border),
+              color: p.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: p.border),
             ),
-            child: const Text(
+            child: Text(
               'Nenhuma meta criada ainda. Toque no "+" acima para criar sua primeira caixinha.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: LotusColors.mutedText, fontSize: 13),
+              style: TextStyle(color: p.textMuted, fontSize: 13),
             ),
           )
         else
           Container(
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
-              color: LotusColors.secondaryBackground,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: LotusColors.border),
+              color: p.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: p.border),
             ),
             child: Column(
               children: List<Widget>.generate(goals.length, (index) {
@@ -500,8 +520,8 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                           goal.name,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: LotusColors.primaryText,
+                                          style: TextStyle(
+                                            color: p.textPrimary,
                                             fontSize: 14,
                                             fontWeight: FontWeight.w600,
                                           ),
@@ -513,8 +533,8 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                               : '${LotusFormatters.formatCurrency(goal.currentAmount)} de ${LotusFormatters.formatCurrency(goal.targetAmount)} · ${goal.percentage}%',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: LotusColors.mutedText,
+                                          style: TextStyle(
+                                            color: p.textMuted,
                                             fontSize: 12,
                                             fontFeatures:
                                                 LotusColors.tabularFigures,
@@ -531,11 +551,11 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                       goal,
                                     ),
                                     style: OutlinedButton.styleFrom(
-                                      foregroundColor: LotusColors.primaryText,
+                                      foregroundColor: p.primary,
                                       backgroundColor:
-                                          LotusColors.primaryBackground,
-                                      side: const BorderSide(
-                                        color: LotusColors.border,
+                                          p.primary.withValues(alpha: 0.08),
+                                      side: BorderSide(
+                                        color: p.primary.withValues(alpha: 0.35),
                                       ),
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 10,
@@ -549,7 +569,7 @@ class _BudgetsPageState extends State<BudgetsPage> {
                                       '+ Aporte',
                                       style: TextStyle(
                                         fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
+                                        fontWeight: FontWeight.w700,
                                       ),
                                     ),
                                   ),
@@ -557,15 +577,13 @@ class _BudgetsPageState extends State<BudgetsPage> {
                               ),
                               const SizedBox(height: 10),
                               ClipRRect(
-                                borderRadius: BorderRadius.circular(3),
+                                borderRadius: BorderRadius.circular(4),
                                 child: LinearProgressIndicator(
                                   value: goal.progress,
-                                  minHeight: 3.5,
-                                  backgroundColor: LotusColors.borderSubtle,
+                                  minHeight: 4.5,
+                                  backgroundColor: p.borderSubtle,
                                   valueColor: AlwaysStoppedAnimation<Color>(
-                                    goal.isCompleted
-                                        ? LotusColors.secondary
-                                        : goal.color,
+                                    goal.isCompleted ? p.income : goal.color,
                                   ),
                                 ),
                               ),
@@ -575,12 +593,12 @@ class _BudgetsPageState extends State<BudgetsPage> {
                       ),
                     ),
                     if (index != goals.length - 1)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 16),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: Divider(
                           height: 1,
-                          thickness: 0.6,
-                          color: LotusColors.border,
+                          thickness: 0.7,
+                          color: p.borderSubtle,
                         ),
                       ),
                   ],
@@ -606,17 +624,16 @@ class _SectionPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Expanded(
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
-            color: selected
-                ? LotusColors.elevatedBackground
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            color: selected ? p.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Text(
             label,
@@ -624,11 +641,9 @@ class _SectionPill extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: selected
-                  ? LotusColors.primaryText
-                  : LotusColors.mutedText,
+              color: selected ? Colors.white : p.textSecondary,
               fontSize: 12.5,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ),

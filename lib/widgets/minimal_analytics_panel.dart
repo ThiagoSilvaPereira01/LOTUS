@@ -8,10 +8,8 @@ import '../theme/lotus_theme.dart';
 import '../utils/lotus_formatters.dart';
 import 'split_currency_text.dart';
 
-/// Unified minimalist Stripe/Apple analytics panel replacing cluttered cards:
-/// Tab 0: Categorias (Apple-style horizontal segmented bar + clean breakdown)
-/// Tab 1: Evolução (Apple Stocks / Stripe smooth LineChart across 6 months)
-/// Tab 2: Faturas (Upcoming 3-month credit forecast + monthly savings rate)
+/// Unified fintech analytics panel supporting Light & Dark themes:
+/// Tab 0: Categorias | Tab 1: Contas | Tab 2: Evolução | Tab 3: Faturas
 class MinimalAnalyticsPanel extends StatefulWidget {
   const MinimalAnalyticsPanel({
     super.key,
@@ -43,26 +41,26 @@ class _MinimalAnalyticsPanelState extends State<MinimalAnalyticsPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: LotusColors.secondaryBackground,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: LotusColors.border),
+        color: p.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: p.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Minimalist segmented control header
           Row(
             children: <Widget>[
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.all(3),
+                  padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    color: LotusColors.primaryBackground,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: LotusColors.border),
+                    color: p.surfaceElevated,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: p.border),
                   ),
                   child: Row(
                     children: <Widget>[
@@ -92,8 +90,7 @@ class _MinimalAnalyticsPanelState extends State<MinimalAnalyticsPanel> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
-
+          const SizedBox(height: 18),
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 200),
             child: _selectedTab == 0
@@ -142,6 +139,7 @@ class _SegmentPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Expanded(
       child: GestureDetector(
         onTap: onTap,
@@ -149,10 +147,17 @@ class _SegmentPill extends StatelessWidget {
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
-            color: selected
-                ? LotusColors.elevatedBackground
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
+            color: selected ? p.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: selected
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: p.shadowColor,
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
           child: Text(
             label,
@@ -160,11 +165,9 @@ class _SegmentPill extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: selected
-                  ? LotusColors.primaryText
-                  : LotusColors.mutedText,
+              color: selected ? p.textPrimary : p.textMuted,
               fontSize: 12,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
           ),
         ),
@@ -189,16 +192,14 @@ class _CategoriesView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     if (slices.isEmpty || totalExpense <= 0) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 28),
         child: Text(
           'Nenhuma despesa registrada em $monthLabel.',
           textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: LotusColors.mutedText,
-            fontSize: 13,
-          ),
+          style: TextStyle(color: p.textMuted, fontSize: 13),
         ),
       );
     }
@@ -216,8 +217,8 @@ class _CategoriesView extends StatelessWidget {
                 'Gastos em $monthLabel',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: LotusColors.secondaryText,
+                style: TextStyle(
+                  color: p.textSecondary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -227,18 +228,16 @@ class _CategoriesView extends StatelessWidget {
             SplitCurrencyText(
               value: totalExpense,
               fontSize: 18,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
               hide: hideBalance,
             ),
           ],
         ),
         const SizedBox(height: 14),
-
-        // Apple Storage / Stripe segmented allocation bar
         ClipRRect(
           borderRadius: BorderRadius.circular(6),
           child: SizedBox(
-            height: 8,
+            height: 9,
             child: Row(
               children: List<Widget>.generate(slices.length, (index) {
                 final slice = slices[index];
@@ -256,9 +255,7 @@ class _CategoriesView extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 18),
-
-        // Clean hairline-separated category rows
+        const SizedBox(height: 16),
         ...List<Widget>.generate(slices.length, (index) {
           final slice = slices[index];
           final pct = (slice.amount / totalExpense * 100).round();
@@ -282,8 +279,8 @@ class _CategoriesView extends StatelessWidget {
                         '${slice.icon}  ${slice.name}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: LotusColors.primaryText,
+                        style: TextStyle(
+                          color: p.textPrimary,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                         ),
@@ -295,8 +292,8 @@ class _CategoriesView extends StatelessWidget {
                       child: Text(
                         '$pct%',
                         textAlign: TextAlign.right,
-                        style: const TextStyle(
-                          color: LotusColors.mutedText,
+                        style: TextStyle(
+                          color: p.textMuted,
                           fontSize: 12,
                           fontWeight: FontWeight.w500,
                           fontFeatures: LotusColors.tabularFigures,
@@ -311,8 +308,8 @@ class _CategoriesView extends StatelessWidget {
                             ? 'R\$ ••••'
                             : LotusFormatters.formatCurrency(slice.amount),
                         textAlign: TextAlign.right,
-                        style: const TextStyle(
-                          color: LotusColors.primaryText,
+                        style: TextStyle(
+                          color: p.textPrimary,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           fontFeatures: LotusColors.tabularFigures,
@@ -323,11 +320,7 @@ class _CategoriesView extends StatelessWidget {
                 ),
               ),
               if (index != slices.length - 1)
-                const Divider(
-                  height: 1,
-                  thickness: 0.6,
-                  color: LotusColors.borderSubtle,
-                ),
+                Divider(height: 1, thickness: 0.7, color: p.borderSubtle),
             ],
           );
         }),
@@ -348,18 +341,19 @@ class _EvolutionLineView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final maxVal = points.fold<double>(
       0.0,
-      (prev, p) => math.max(prev, math.max(p.income, p.expense)),
+      (prev, pt) => math.max(prev, math.max(pt.income, pt.expense)),
     );
 
     if (maxVal <= 0) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 28),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 28),
         child: Text(
           'Sem movimentações nos últimos 6 meses.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: LotusColors.mutedText, fontSize: 13),
+          style: TextStyle(color: p.textMuted, fontSize: 13),
         ),
       );
     }
@@ -369,7 +363,7 @@ class _EvolutionLineView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const Row(
+        Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
             Expanded(
@@ -378,19 +372,19 @@ class _EvolutionLineView extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: LotusColors.secondaryText,
+                  color: p.textSecondary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
               ),
             ),
-            SizedBox(width: 8),
+            const SizedBox(width: 8),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                _SmallLegend(color: LotusColors.secondary, label: 'Entradas'),
-                SizedBox(width: 12),
-                _SmallLegend(color: LotusColors.primary, label: 'Saídas'),
+                _SmallLegend(color: p.income, label: 'Entradas'),
+                const SizedBox(width: 12),
+                _SmallLegend(color: p.expense, label: 'Saídas'),
               ],
             ),
           ],
@@ -406,17 +400,17 @@ class _EvolutionLineView extends StatelessWidget {
                 show: true,
                 drawVerticalLine: false,
                 horizontalInterval: maxY / 3,
-                getDrawingHorizontalLine: (_) => const FlLine(
-                  color: LotusColors.borderSubtle,
+                getDrawingHorizontalLine: (_) => FlLine(
+                  color: p.borderSubtle,
                   strokeWidth: 1,
                 ),
               ),
               borderData: FlBorderData(show: false),
               lineTouchData: LineTouchData(
                 touchTooltipData: LineTouchTooltipData(
-                  getTooltipColor: (_) => LotusColors.elevatedBackground,
+                  getTooltipColor: (_) => p.surfaceElevated,
                   tooltipBorderRadius: BorderRadius.circular(10),
-                  tooltipBorder: const BorderSide(color: LotusColors.border),
+                  tooltipBorder: BorderSide(color: p.border),
                   getTooltipItems: (spots) {
                     return spots.map((spot) {
                       final isIncome = spot.barIndex == 0;
@@ -427,9 +421,7 @@ class _EvolutionLineView extends StatelessWidget {
                       return LineTooltipItem(
                         '$label: $val',
                         TextStyle(
-                          color: isIncome
-                              ? LotusColors.secondary
-                              : LotusColors.primaryText,
+                          color: isIncome ? p.income : p.expense,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -464,13 +456,10 @@ class _EvolutionLineView extends StatelessWidget {
                         child: Text(
                           LotusFormatters.formatShortMonth(points[idx].month),
                           style: TextStyle(
-                            color: isCurrent
-                                ? LotusColors.primaryText
-                                : LotusColors.mutedText,
+                            color: isCurrent ? p.textPrimary : p.textMuted,
                             fontSize: 11,
-                            fontWeight: isCurrent
-                                ? FontWeight.w600
-                                : FontWeight.w400,
+                            fontWeight:
+                                isCurrent ? FontWeight.w700 : FontWeight.w400,
                           ),
                         ),
                       );
@@ -486,8 +475,8 @@ class _EvolutionLineView extends StatelessWidget {
                   ),
                   isCurved: true,
                   curveSmoothness: 0.32,
-                  color: LotusColors.secondary,
-                  barWidth: 2.2,
+                  color: p.income,
+                  barWidth: 2.4,
                   dotData: const FlDotData(show: false),
                   belowBarData: BarAreaData(
                     show: true,
@@ -495,7 +484,7 @@ class _EvolutionLineView extends StatelessWidget {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[
-                        LotusColors.secondary.withValues(alpha: 0.14),
+                        p.income.withValues(alpha: 0.16),
                         Colors.transparent,
                       ],
                     ),
@@ -508,8 +497,8 @@ class _EvolutionLineView extends StatelessWidget {
                   ),
                   isCurved: true,
                   curveSmoothness: 0.32,
-                  color: LotusColors.primary,
-                  barWidth: 2.2,
+                  color: p.expense,
+                  barWidth: 2.4,
                   dotData: const FlDotData(show: false),
                   belowBarData: BarAreaData(
                     show: true,
@@ -517,7 +506,7 @@ class _EvolutionLineView extends StatelessWidget {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[
-                        LotusColors.primary.withValues(alpha: 0.16),
+                        p.expense.withValues(alpha: 0.14),
                         Colors.transparent,
                       ],
                     ),
@@ -546,27 +535,24 @@ class _CreditAndSavingsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final pct = (savingsRate * 100).round();
     final totalCommitted =
         bills.fold<double>(0.0, (sum, b) => sum + b.amount);
-    final maxBill = bills.fold<double>(0.0, (p, b) => math.max(p, b.amount));
+    final maxBill = bills.fold<double>(0.0, (m, b) => math.max(m, b.amount));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // Clean Savings Rate Row
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
-            const Expanded(
+            Expanded(
               child: Text(
                 'Taxa de economia do mês',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: LotusColors.secondaryText,
-                  fontSize: 12.5,
-                ),
+                style: TextStyle(color: p.textSecondary, fontSize: 12.5),
               ),
             ),
             const SizedBox(width: 8),
@@ -574,8 +560,8 @@ class _CreditAndSavingsView extends StatelessWidget {
               hideBalance ? '••%' : '$pct%',
               style: TextStyle(
                 color: pct >= 20
-                    ? LotusColors.secondary
-                    : (pct > 0 ? LotusColors.warning : LotusColors.primary),
+                    ? p.income
+                    : (pct > 0 ? p.warning : p.expense),
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
                 fontFeatures: LotusColors.tabularFigures,
@@ -589,31 +575,24 @@ class _CreditAndSavingsView extends StatelessWidget {
           child: LinearProgressIndicator(
             value: savingsRate.clamp(0.0, 1.0),
             minHeight: 5,
-            backgroundColor: LotusColors.border,
+            backgroundColor: p.border,
             valueColor: AlwaysStoppedAnimation<Color>(
-              pct >= 20
-                  ? LotusColors.secondary
-                  : (pct > 0 ? LotusColors.warning : LotusColors.primary),
+              pct >= 20 ? p.income : (pct > 0 ? p.warning : p.expense),
             ),
           ),
         ),
-        const SizedBox(height: 20),
-        const Divider(height: 1, thickness: 0.6, color: LotusColors.border),
+        const SizedBox(height: 18),
+        Divider(height: 1, thickness: 0.7, color: p.border),
         const SizedBox(height: 16),
-
-        // Upcoming Credit Card Bills
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
-            const Expanded(
+            Expanded(
               child: Text(
                 'Próximas faturas no crédito',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: LotusColors.secondaryText,
-                  fontSize: 12.5,
-                ),
+                style: TextStyle(color: p.textSecondary, fontSize: 12.5),
               ),
             ),
             const SizedBox(width: 8),
@@ -621,10 +600,10 @@ class _CreditAndSavingsView extends StatelessWidget {
               hideBalance
                   ? 'R\$ ••••'
                   : LotusFormatters.formatCurrency(totalCommitted),
-              style: const TextStyle(
-                color: LotusColors.primaryText,
+              style: TextStyle(
+                color: p.textPrimary,
                 fontSize: 13.5,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
                 fontFeatures: LotusColors.tabularFigures,
               ),
             ),
@@ -632,9 +611,9 @@ class _CreditAndSavingsView extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         if (totalCommitted <= 0)
-          const Text(
+          Text(
             'Nenhuma parcela futura comprometida nos próximos 3 meses.',
-            style: TextStyle(color: LotusColors.mutedText, fontSize: 12.5),
+            style: TextStyle(color: p.textMuted, fontSize: 12.5),
           )
         else
           ...bills.map((bill) {
@@ -647,8 +626,8 @@ class _CreditAndSavingsView extends StatelessWidget {
                     width: 46,
                     child: Text(
                       LotusFormatters.formatShortMonth(bill.month),
-                      style: const TextStyle(
-                        color: LotusColors.secondaryText,
+                      style: TextStyle(
+                        color: p.textSecondary,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w500,
                       ),
@@ -656,14 +635,12 @@ class _CreditAndSavingsView extends StatelessWidget {
                   ),
                   Expanded(
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
+                      borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(
                         value: ratio,
                         minHeight: 5,
-                        backgroundColor: LotusColors.borderSubtle,
-                        valueColor: const AlwaysStoppedAnimation<Color>(
-                          LotusColors.primary,
-                        ),
+                        backgroundColor: p.borderSubtle,
+                        valueColor: AlwaysStoppedAnimation<Color>(p.accent),
                       ),
                     ),
                   ),
@@ -675,8 +652,8 @@ class _CreditAndSavingsView extends StatelessWidget {
                           ? 'R\$ ••••'
                           : LotusFormatters.formatCurrency(bill.amount),
                       textAlign: TextAlign.right,
-                      style: const TextStyle(
-                        color: LotusColors.primaryText,
+                      style: TextStyle(
+                        color: p.textPrimary,
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                         fontFeatures: LotusColors.tabularFigures,
@@ -704,6 +681,7 @@ class _AccountsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final total = summaries.fold<double>(0.0, (s, item) => s + item.balance);
 
     return Column(
@@ -714,13 +692,13 @@ class _AccountsView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: <Widget>[
-            const Expanded(
+            Expanded(
               child: Text(
                 'Saldo por banco / conta',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: LotusColors.secondaryText,
+                  color: p.textSecondary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -730,7 +708,7 @@ class _AccountsView extends StatelessWidget {
             SplitCurrencyText(
               value: total,
               fontSize: 18,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
               hide: hideBalance,
             ),
           ],
@@ -740,10 +718,8 @@ class _AccountsView extends StatelessWidget {
           final item = summaries[index];
           final acc = item.account;
           final balColor = item.balance < 0
-              ? LotusColors.primary
-              : (item.balance > 0
-                  ? LotusColors.primaryText
-                  : LotusColors.mutedText);
+              ? p.expense
+              : (item.balance > 0 ? p.textPrimary : p.textMuted);
 
           return Column(
             children: <Widget>[
@@ -768,16 +744,16 @@ class _AccountsView extends StatelessWidget {
                             '${acc.icon}  ${acc.name}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: LotusColors.primaryText,
+                            style: TextStyle(
+                              color: p.textPrimary,
                               fontSize: 13.5,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                           Text(
                             '${item.transactionCount} lançamento(s)',
-                            style: const TextStyle(
-                              color: LotusColors.mutedText,
+                            style: TextStyle(
+                              color: p.textMuted,
                               fontSize: 11,
                             ),
                           ),
@@ -792,7 +768,7 @@ class _AccountsView extends StatelessWidget {
                       style: TextStyle(
                         color: balColor,
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                         fontFeatures: LotusColors.tabularFigures,
                       ),
                     ),
@@ -800,11 +776,7 @@ class _AccountsView extends StatelessWidget {
                 ),
               ),
               if (index != summaries.length - 1)
-                const Divider(
-                  height: 1,
-                  thickness: 0.6,
-                  color: LotusColors.borderSubtle,
-                ),
+                Divider(height: 1, thickness: 0.7, color: p.borderSubtle),
             ],
           );
         }),
@@ -821,6 +793,7 @@ class _SmallLegend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -832,10 +805,7 @@ class _SmallLegend extends StatelessWidget {
         const SizedBox(width: 5),
         Text(
           label,
-          style: const TextStyle(
-            color: LotusColors.mutedText,
-            fontSize: 11.5,
-          ),
+          style: TextStyle(color: p.textMuted, fontSize: 11.5),
         ),
       ],
     );

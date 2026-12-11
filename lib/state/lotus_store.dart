@@ -4,8 +4,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/lotus_repository.dart';
 import '../models/lotus_account.dart';
 import '../models/lotus_category.dart';
+import '../models/lotus_credit_card.dart';
 import '../models/lotus_goal.dart';
 import '../models/lotus_transaction.dart';
+import '../services/pluggy_open_finance_service.dart';
 import '../utils/bank_statement_parser.dart';
 import '../utils/lotus_formatters.dart';
 
@@ -59,7 +61,38 @@ class AccountBalanceSummary {
   final int transactionCount;
 }
 
-/// Central App State for Lotus (Accounts, Categories, Transactions, Goals).
+enum CreditBillStatus { open, closed, paid }
+
+class CreditCardBillSummary {
+  const CreditCardBillSummary({
+    required this.card,
+    required this.billMonth,
+    required this.transactions,
+    required this.totalAmount,
+    required this.usedLimit,
+    required this.availableLimit,
+    required this.status,
+    required this.dueDate,
+    required this.closingDate,
+  });
+
+  final LotusCreditCard card;
+  final DateTime billMonth;
+  final List<LotusTransaction> transactions;
+  final double totalAmount;
+  final double usedLimit;
+  final double availableLimit;
+  final CreditBillStatus status;
+  final DateTime dueDate;
+  final DateTime closingDate;
+
+  double get limitUsageRatio => card.creditLimit > 0
+      ? (usedLimit / card.creditLimit).clamp(0.0, 1.0)
+      : 0.0;
+}
+
+/// Central App State for Lotus 2.0 (Accounts, Credit Cards, Bills, Categories,
+/// Transactions, Transfers, Goals, and Open Finance).
 class LotusStore extends ChangeNotifier {
   LotusStore({
     required this.repository,
@@ -73,11 +106,13 @@ class LotusStore extends ChangeNotifier {
   static const String _userNameKey = 'lotus_user_name';
   static const String _seededKey = 'lotus_initial_seed_v1';
   static const String _goalsSeededKey = 'lotus_goals_seed_v1';
+  static const String _cardsSeededKey = 'lotus_cards_seed_v2';
 
   bool _hideBalance = false;
   String _userName = 'Você';
   bool _isLoading = true;
   List<LotusAccount> _accounts = <LotusAccount>[];
+  List<LotusCreditCard> _creditCards = <LotusCreditCard>[];
   List<LotusCategory> _categories = <LotusCategory>[];
   List<LotusTransaction> _transactions = <LotusTransaction>[];
   List<LotusGoal> _goals = <LotusGoal>[];
@@ -87,9 +122,14 @@ class LotusStore extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isCloudSynced => repository.isCloudSynced;
   List<LotusAccount> get accounts => List.unmodifiable(_accounts);
+  List<LotusCreditCard> get creditCards => List.unmodifiable(_creditCards);
   List<LotusCategory> get categories => List.unmodifiable(_categories);
   List<LotusTransaction> get transactions => List.unmodifiable(_transactions);
   List<LotusGoal> get goals => List.unmodifiable(_goals);
+
+  bool get hasOpenFinanceAccounts =>
+      _accounts.any((a) => a.isOpenFinanceLinked) ||
+      _creditCards.any((c) => c.isOpenFinanceLinked);
 
   Future<void> init() async {
     _isLoading = true;
@@ -99,6 +139,7 @@ class LotusStore extends ChangeNotifier {
     _userName = prefs.getString(_userNameKey) ?? 'Você';
 
     _accounts = await repository.loadAccounts();
+    _creditCards = await repository.loadCreditCards();
     _categories = await repository.loadCategories();
     _transactions = await repository.loadTransactions();
     _goals = await repository.loadGoals();
@@ -108,6 +149,12 @@ class LotusStore extends ChangeNotifier {
     }
     if (_categories.isEmpty) {
       await _seedDefaultCategories();
+    }
+
+    final cardsSeeded = prefs.getBool(_cardsSeededKey) ?? false;
+    if (!cardsSeeded && _creditCards.isEmpty) {
+      await _seedDefaultCreditCards();
+      await prefs.setBool(_cardsSeededKey, true);
     }
 
     final alreadySeeded = prefs.getBool(_seededKey) ?? false;
@@ -160,15 +207,34 @@ class LotusStore extends ChangeNotifier {
 
   double balanceForAccount(String accountId) {
     final acc = accountById(accountId);
+    if (acc.externalBalance != null) {
+      return acc.externalBalance!;
+    }
     final now = DateTime.now();
     final endOfCurrentMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
     var balance = acc.initialBalance;
     for (final t in _transactions) {
-      if (t.accountId != accountId) continue;
       if (t.date.isAfter(endOfCurrentMonth)) continue;
+
+      if (t.isTransfer) {
+        if (t.accountId == accountId) {
+          balance -= t.amount;
+        }
+        if (t.transferToAccountId == accountId) {
+          balance += t.amount;
+        }
+        continue;
+      }
+
+      // Dedicated credit card purchases sit on the card invoice until paid
+      if (t.hasCreditCard) continue;
+
+      if (t.accountId != accountId) continue;
+
       if (t.isIncome) {
         balance += t.amount;
       } else {
+        // Includes 'despesa' and 'pagamento_fatura'
         balance -= t.amount;
       }
     }
@@ -179,17 +245,16 @@ class LotusStore extends ChangeNotifier {
     final now = DateTime.now();
     final endOfCurrentMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
     return _accounts.map((acc) {
-      var bal = acc.initialBalance;
       var count = 0;
       for (final t in _transactions) {
-        if (t.accountId != acc.id) continue;
         if (t.date.isAfter(endOfCurrentMonth)) continue;
-        count++;
-        bal += t.isIncome ? t.amount : -t.amount;
+        if (t.accountId == acc.id || t.transferToAccountId == acc.id) {
+          count++;
+        }
       }
       return AccountBalanceSummary(
         account: acc,
-        balance: bal,
+        balance: balanceForAccount(acc.id),
         transactionCount: count,
       );
     }).toList();
@@ -206,6 +271,291 @@ class LotusStore extends ChangeNotifier {
     await repository.saveAccount(account);
   }
 
+  Future<bool> deleteAccount(String accountId) async {
+    if (_accounts.length <= 1) return false;
+    _accounts.removeWhere((a) => a.id == accountId);
+    notifyListeners();
+    await repository.deleteAccount(accountId);
+    return true;
+  }
+
+  /// Creates an internal transfer between two accounts without inflating
+  /// monthly income/expense analytics.
+  Future<void> addTransfer({
+    required String fromAccountId,
+    required String toAccountId,
+    required double amount,
+    required DateTime date,
+    String description = '',
+  }) async {
+    if (fromAccountId == toAccountId || amount <= 0) return;
+    final fromName = accountById(fromAccountId).name;
+    final toName = accountById(toAccountId).name;
+    final desc = description.trim().isEmpty
+        ? 'Transferência $fromName → $toName'
+        : description.trim();
+
+    final tx = LotusTransaction(
+      id: 'tx_tr_${DateTime.now().microsecondsSinceEpoch}',
+      type: 'transferencia',
+      amount: amount,
+      categoryId: 'cat_transferencia',
+      categoryName: 'Transferência',
+      categoryIcon: '🔁',
+      categoryColor: const Color(0xFF6366F1),
+      description: desc,
+      date: date,
+      paymentMethod: 'Transferência',
+      isRecurring: false,
+      accountId: fromAccountId,
+      transferToAccountId: toAccountId,
+    );
+
+    _transactions.insert(0, tx);
+    _sortTransactions();
+    notifyListeners();
+    await repository.saveTransaction(tx);
+  }
+
+  // -------------------------
+  // Credit Cards & Bills (Faturas)
+  // -------------------------
+
+  LotusCreditCard? creditCardById(String? cardId) {
+    if (cardId == null || cardId.isEmpty) return null;
+    for (final c in _creditCards) {
+      if (c.id == cardId) return c;
+    }
+    return null;
+  }
+
+  Future<void> saveCreditCard(LotusCreditCard card) async {
+    final idx = _creditCards.indexWhere((c) => c.id == card.id);
+    if (idx >= 0) {
+      _creditCards[idx] = card;
+    } else {
+      _creditCards.add(card);
+    }
+    notifyListeners();
+    await repository.saveCreditCard(card);
+  }
+
+  Future<void> deleteCreditCard(String cardId) async {
+    _creditCards.removeWhere((c) => c.id == cardId);
+    notifyListeners();
+    await repository.deleteCreditCard(cardId);
+  }
+
+  List<LotusTransaction> transactionsForCardBill(
+    String cardId,
+    DateTime billMonth,
+  ) {
+    final key = LotusCreditCard.billMonthKey(billMonth);
+    final card = creditCardById(cardId);
+    return _transactions.where((t) {
+      if (t.creditCardId != cardId || !t.isExpense) return false;
+      if (t.billMonth != null && t.billMonth!.isNotEmpty) {
+        return t.billMonth == key;
+      }
+      if (card != null) {
+        return LotusCreditCard.billMonthKey(
+              card.invoiceMonthForPurchase(t.date),
+            ) ==
+            key;
+      }
+      return t.date.year == billMonth.year && t.date.month == billMonth.month;
+    }).toList();
+  }
+
+  double billTotalForCard(String cardId, DateTime billMonth) {
+    return transactionsForCardBill(cardId, billMonth)
+        .fold<double>(0.0, (sum, t) => sum + t.amount);
+  }
+
+  double usedLimitForCard(String cardId) {
+    final card = creditCardById(cardId);
+    if (card?.externalUsedLimit != null) {
+      return card!.externalUsedLimit!;
+    }
+    var used = 0.0;
+    for (final t in _transactions) {
+      if (t.creditCardId == cardId && t.isExpense && !t.isPaid) {
+        used += t.amount;
+      }
+    }
+    return used;
+  }
+
+  double availableLimitForCard(String cardId) {
+    final card = creditCardById(cardId);
+    if (card == null) return 0.0;
+    return (card.creditLimit - usedLimitForCard(cardId))
+        .clamp(0.0, double.infinity);
+  }
+
+  bool isCardBillPaid(String cardId, DateTime billMonth) {
+    final items = transactionsForCardBill(cardId, billMonth);
+    if (items.isEmpty) return false;
+    return items.every((t) => t.isPaid);
+  }
+
+  CreditCardBillSummary cardBillSummary(
+    LotusCreditCard card,
+    DateTime billMonth,
+  ) {
+    final items = transactionsForCardBill(card.id, billMonth);
+    final total = items.fold<double>(0.0, (sum, t) => sum + t.amount);
+    final used = usedLimitForCard(card.id);
+    final available =
+        (card.creditLimit - used).clamp(0.0, double.infinity);
+    final closing = card.closingDateForBillMonth(billMonth);
+    final due = card.dueDateForBillMonth(billMonth);
+    final now = DateTime.now();
+
+    CreditBillStatus status;
+    if (items.isNotEmpty && items.every((t) => t.isPaid)) {
+      status = CreditBillStatus.paid;
+    } else if (now.isAfter(closing)) {
+      status = CreditBillStatus.closed;
+    } else {
+      status = CreditBillStatus.open;
+    }
+
+    return CreditCardBillSummary(
+      card: card,
+      billMonth: billMonth,
+      transactions: items,
+      totalAmount: total,
+      usedLimit: used,
+      availableLimit: available,
+      status: status,
+      dueDate: due,
+      closingDate: closing,
+    );
+  }
+
+  double get totalOpenCreditBills {
+    final now = DateTime.now();
+    final currentMonth = DateTime(now.year, now.month, 1);
+    var total = 0.0;
+    for (final card in _creditCards) {
+      final summary = cardBillSummary(card, currentMonth);
+      if (summary.status != CreditBillStatus.paid) {
+        total += summary.totalAmount;
+      }
+    }
+    return total;
+  }
+
+  /// Marks all items in [cardId]'s [billMonth] invoice as paid and records a
+  /// settlement debit (`pagamento_fatura`) against [sourceAccountId].
+  Future<double> payCreditCardBill({
+    required String cardId,
+    required DateTime billMonth,
+    required String sourceAccountId,
+  }) async {
+    final card = creditCardById(cardId);
+    if (card == null) return 0.0;
+
+    final unpaidItems = transactionsForCardBill(cardId, billMonth)
+        .where((t) => !t.isPaid)
+        .toList();
+    if (unpaidItems.isEmpty) return 0.0;
+
+    final total = unpaidItems.fold<double>(0.0, (sum, t) => sum + t.amount);
+    final updatedItems = <LotusTransaction>[];
+
+    for (final tx in unpaidItems) {
+      final paidTx = tx.copyWith(isPaid: true);
+      final idx = _transactions.indexWhere((t) => t.id == tx.id);
+      if (idx >= 0) {
+        _transactions[idx] = paidTx;
+      }
+      updatedItems.add(paidTx);
+    }
+
+    final paymentTx = LotusTransaction(
+      id: 'tx_bill_${DateTime.now().microsecondsSinceEpoch}',
+      type: 'pagamento_fatura',
+      amount: total,
+      categoryId: 'cat_fatura',
+      categoryName: 'Fatura Cartão',
+      categoryIcon: '💳',
+      categoryColor: card.color,
+      description:
+          'Fatura ${card.name} (${LotusFormatters.formatMonthYear(billMonth)})',
+      date: DateTime.now(),
+      paymentMethod: 'Débito',
+      isRecurring: false,
+      accountId: sourceAccountId,
+      billMonth: LotusCreditCard.billMonthKey(billMonth),
+      isPaid: true,
+    );
+
+    _transactions.insert(0, paymentTx);
+    _sortTransactions();
+    notifyListeners();
+
+    for (final tx in updatedItems) {
+      await repository.saveTransaction(tx);
+    }
+    await repository.saveTransaction(paymentTx);
+    return total;
+  }
+
+  // -------------------------
+  // Open Finance (Meu Pluggy) Sync
+  // -------------------------
+
+  Future<OpenFinanceSyncResult> syncWithPluggy(
+    PluggyOpenFinanceService service, {
+    int daysBack = 90,
+  }) async {
+    final config = service.loadConfig();
+    final payload = await service.fetchAll(
+      config: config,
+      existingAccounts: _accounts,
+      existingCards: _creditCards,
+      existingTransactions: _transactions,
+      categories: _categories,
+      daysBack: daysBack,
+    );
+
+    for (final acc in payload.accounts) {
+      await saveAccount(acc);
+    }
+    for (final card in payload.creditCards) {
+      await saveCreditCard(card);
+    }
+
+    var imported = 0;
+    for (final tx in payload.transactions) {
+      final exists = _transactions.any(
+        (existing) =>
+            existing.id == tx.id ||
+            (tx.externalId != null && existing.externalId == tx.externalId),
+      );
+      if (exists) continue;
+      _transactions.insert(0, tx);
+      await repository.saveTransaction(tx);
+      imported++;
+    }
+
+    if (imported > 0) {
+      _sortTransactions();
+      notifyListeners();
+    }
+    await service.markSyncedNow();
+
+    return OpenFinanceSyncResult(
+      accountsSynced: payload.accounts.length,
+      cardsSynced: payload.creditCards.length,
+      transactionsImported: imported,
+      skippedDuplicates: payload.skippedDuplicates,
+      warnings: payload.warnings,
+    );
+  }
+
   // -------------------------
   // Transactions
   // -------------------------
@@ -219,13 +569,19 @@ class LotusStore extends ChangeNotifier {
     required String paymentMethod,
     required bool isRecurring,
     String accountId = 'acc_inter',
+    String? creditCardId,
     int installments = 1,
   }) async {
     final cleanedDesc =
         description.trim().isEmpty ? category.name : description.trim();
-    final canInstall =
-        type == 'despesa' && paymentMethod == 'Crédito' && installments > 1;
+    final card = creditCardById(creditCardId);
+    final effectiveMethod = card != null ? 'Crédito' : paymentMethod;
+    final canInstall = type == 'despesa' &&
+        (effectiveMethod == 'Crédito' || card != null) &&
+        installments > 1;
     final count = canInstall ? installments.clamp(2, 48) : 1;
+
+    final firstBillMonth = card?.invoiceMonthForPurchase(date);
 
     if (count == 1) {
       final id = 'tx_${DateTime.now().microsecondsSinceEpoch}';
@@ -239,9 +595,14 @@ class LotusStore extends ChangeNotifier {
         categoryColor: category.color,
         description: cleanedDesc,
         date: date,
-        paymentMethod: paymentMethod,
+        paymentMethod: effectiveMethod,
         isRecurring: isRecurring,
-        accountId: accountId,
+        accountId: card?.linkedAccountId ?? accountId,
+        creditCardId: card?.id,
+        billMonth: firstBillMonth != null
+            ? LotusCreditCard.billMonthKey(firstBillMonth)
+            : null,
+        isPaid: card == null,
       );
 
       _transactions.insert(0, tx);
@@ -257,6 +618,10 @@ class LotusStore extends ChangeNotifier {
     final created = <LotusTransaction>[];
 
     for (var i = 0; i < count; i++) {
+      final txDate = LotusFormatters.addMonthsClamped(date, i);
+      final targetBillMonth = firstBillMonth != null
+          ? LotusFormatters.changeMonth(firstBillMonth, i)
+          : null;
       final tx = LotusTransaction(
         id: 'tx_${baseTimestamp}_${i + 1}',
         type: type,
@@ -266,13 +631,18 @@ class LotusStore extends ChangeNotifier {
         categoryIcon: category.icon,
         categoryColor: category.color,
         description: cleanedDesc,
-        date: LotusFormatters.addMonthsClamped(date, i),
-        paymentMethod: paymentMethod,
+        date: txDate,
+        paymentMethod: effectiveMethod,
         isRecurring: false,
-        accountId: accountId,
+        accountId: card?.linkedAccountId ?? accountId,
         installmentGroupId: groupId,
         installmentNumber: i + 1,
         installmentTotal: count,
+        creditCardId: card?.id,
+        billMonth: targetBillMonth != null
+            ? LotusCreditCard.billMonthKey(targetBillMonth)
+            : null,
+        isPaid: card == null,
       );
       created.add(tx);
       _transactions.insert(0, tx);
@@ -337,7 +707,12 @@ class LotusStore extends ChangeNotifier {
     required String paymentMethod,
     required bool isRecurring,
     String? accountId,
+    String? creditCardId,
+    bool clearCreditCard = false,
   }) async {
+    final card = clearCreditCard
+        ? null
+        : creditCardById(creditCardId ?? existing.creditCardId);
     final updated = existing.copyWith(
       type: type,
       amount: amount,
@@ -348,9 +723,14 @@ class LotusStore extends ChangeNotifier {
       description:
           description.trim().isEmpty ? category.name : description.trim(),
       date: date,
-      paymentMethod: paymentMethod,
+      paymentMethod: card != null ? 'Crédito' : paymentMethod,
       isRecurring: existing.isInstallment ? false : isRecurring,
-      accountId: accountId ?? existing.accountId,
+      accountId: card?.linkedAccountId ?? accountId ?? existing.accountId,
+      creditCardId: card?.id,
+      billMonth: card != null
+          ? LotusCreditCard.billMonthKey(card.invoiceMonthForPurchase(date))
+          : null,
+      clearCreditCard: clearCreditCard || card == null,
     );
 
     final idx = _transactions.indexWhere((t) => t.id == existing.id);
@@ -456,21 +836,14 @@ class LotusStore extends ChangeNotifier {
   // Aggregations & Analytics
   // -------------------------
 
-  /// Consolidated balance across all accounts up to the end of current month.
+  /// Consolidated balance across all included accounts up to the end of current month.
   double get totalBalance {
-    final now = DateTime.now();
-    final endOfCurrentMonth = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
-    var balance =
-        _accounts.fold<double>(0.0, (sum, a) => sum + a.initialBalance);
-    for (final t in _transactions) {
-      if (t.date.isAfter(endOfCurrentMonth)) continue;
-      if (t.isIncome) {
-        balance += t.amount;
-      } else {
-        balance -= t.amount;
-      }
+    var total = 0.0;
+    for (final acc in _accounts) {
+      if (!acc.includeInTotal) continue;
+      total += balanceForAccount(acc.id);
     }
-    return balance;
+    return total;
   }
 
   double monthlyTotal(DateTime month, String type) {
@@ -529,7 +902,7 @@ class LotusStore extends ChangeNotifier {
             name: e.key,
             icon: icons[e.key] ?? '📌',
             amount: e.value,
-            color: colors[e.key] ?? const Color(0xFFE50914),
+            color: colors[e.key] ?? const Color(0xFF10B981),
           ),
         )
         .toList();
@@ -541,6 +914,7 @@ class LotusStore extends ChangeNotifier {
     required String categoryName,
     required String searchQuery,
     String accountId = 'todas',
+    String creditCardId = 'todos',
   }) {
     final normalizedType = type.toLowerCase().trim();
     final normalizedCategory = categoryName.trim();
@@ -562,16 +936,29 @@ class LotusStore extends ChangeNotifier {
       }
       if (accountId != 'todas' &&
           accountId.isNotEmpty &&
-          t.accountId != accountId) {
+          t.accountId != accountId &&
+          t.transferToAccountId != accountId) {
+        return false;
+      }
+      if (creditCardId != 'todos' &&
+          creditCardId.isNotEmpty &&
+          t.creditCardId != creditCardId) {
         return false;
       }
       if (query.isNotEmpty) {
         final accName = accountById(t.accountId).name.toLowerCase();
+        final cardName =
+            creditCardById(t.creditCardId)?.name.toLowerCase() ?? '';
         final matchDesc = t.description.toLowerCase().contains(query);
         final matchCat = t.categoryName.toLowerCase().contains(query);
         final matchPay = t.paymentMethod.toLowerCase().contains(query);
         final matchAcc = accName.contains(query);
-        if (!matchDesc && !matchCat && !matchPay && !matchAcc) {
+        final matchCard = cardName.contains(query);
+        if (!matchDesc &&
+            !matchCat &&
+            !matchPay &&
+            !matchAcc &&
+            !matchCard) {
           return false;
         }
       }
@@ -636,11 +1023,20 @@ class LotusStore extends ChangeNotifier {
   }) {
     return List<UpcomingCreditBill>.generate(monthsAhead, (index) {
       final month = LotusFormatters.changeMonth(anchorMonth, index + 1);
+      final key = LotusCreditCard.billMonthKey(month);
       var total = 0.0;
       var count = 0;
       for (final tx in _transactions) {
-        if (tx.isExpense &&
-            tx.paymentMethod == 'Crédito' &&
+        if (!tx.isExpense) continue;
+        if (tx.hasCreditCard) {
+          final matchesKey = tx.billMonth != null
+              ? tx.billMonth == key
+              : (tx.date.year == month.year && tx.date.month == month.month);
+          if (matchesKey) {
+            total += tx.amount;
+            count++;
+          }
+        } else if (tx.paymentMethod == 'Crédito' &&
             tx.date.year == month.year &&
             tx.date.month == month.month) {
           total += tx.amount;
@@ -720,6 +1116,11 @@ class LotusStore extends ChangeNotifier {
       paymentMethod: template.paymentMethod,
       isRecurring: true,
       accountId: template.accountId,
+      creditCardId: template.creditCardId,
+      billMonth: template.hasCreditCard
+          ? LotusCreditCard.billMonthKey(month)
+          : null,
+      isPaid: !template.hasCreditCard,
     );
 
     _transactions.insert(0, clone);
@@ -759,6 +1160,10 @@ class LotusStore extends ChangeNotifier {
         paymentMethod: tpl.paymentMethod,
         isRecurring: true,
         accountId: tpl.accountId,
+        creditCardId: tpl.creditCardId,
+        billMonth:
+            tpl.hasCreditCard ? LotusCreditCard.billMonthKey(month) : null,
+        isPaid: !tpl.hasCreditCard,
       );
       created.add(tx);
       _transactions.insert(0, tx);
@@ -783,24 +1188,32 @@ class LotusStore extends ChangeNotifier {
         name: 'Inter',
         icon: '🏦',
         color: Color(0xFFFF7A00),
+        accountType: 'checking',
+        institution: 'Banco Inter',
       ),
       LotusAccount(
         id: 'acc_bradesco',
         name: 'Bradesco',
         icon: '🏛️',
         color: Color(0xFFCC092F),
+        accountType: 'checking',
+        institution: 'Bradesco',
       ),
       LotusAccount(
         id: 'acc_mp',
         name: 'Mercado Pago',
         icon: '💳',
         color: Color(0xFF009EE3),
+        accountType: 'checking',
+        institution: 'Mercado Pago',
       ),
       LotusAccount(
         id: 'acc_cash',
         name: 'Dinheiro',
         icon: '💵',
         color: Color(0xFF10B981),
+        accountType: 'wallet',
+        institution: 'Carteira',
       ),
     ];
 
@@ -810,13 +1223,47 @@ class LotusStore extends ChangeNotifier {
     }
   }
 
+  Future<void> _seedDefaultCreditCards() async {
+    const defaults = <LotusCreditCard>[
+      LotusCreditCard(
+        id: 'card_inter_gold',
+        name: 'Inter Black',
+        bankName: 'Banco Inter',
+        color: Color(0xFFFF7A00),
+        creditLimit: 6000,
+        closingDay: 25,
+        dueDay: 5,
+        lastFourDigits: '4821',
+        brand: 'Mastercard',
+        linkedAccountId: 'acc_inter',
+      ),
+      LotusCreditCard(
+        id: 'card_bradesco_visa',
+        name: 'Bradesco Visa',
+        bankName: 'Bradesco',
+        color: Color(0xFFCC092F),
+        creditLimit: 4500,
+        closingDay: 20,
+        dueDay: 1,
+        lastFourDigits: '9034',
+        brand: 'Visa',
+        linkedAccountId: 'acc_bradesco',
+      ),
+    ];
+
+    _creditCards = List<LotusCreditCard>.from(defaults);
+    for (final card in defaults) {
+      await repository.saveCreditCard(card);
+    }
+  }
+
   Future<void> _seedDefaultCategories() async {
     const defaults = <LotusCategory>[
       LotusCategory(
         id: 'cat_alimentacao',
         name: 'Alimentação',
         icon: '🍔',
-        color: Color(0xFFE50914),
+        color: Color(0xFFEF4444),
         monthlyLimit: 1200,
         type: 'despesa',
       ),
@@ -906,7 +1353,7 @@ class LotusStore extends ChangeNotifier {
         id: 'goal_setup',
         name: 'Setup / Tech',
         icon: '💻',
-        color: Color(0xFFE50914),
+        color: Color(0xFF6366F1),
         targetAmount: 4000,
         currentAmount: 950,
       ),
@@ -956,7 +1403,7 @@ class LotusStore extends ChangeNotifier {
         categoryId: 'cat_alimentacao',
         categoryName: 'Alimentação',
         categoryIcon: '🍔',
-        categoryColor: const Color(0xFFE50914),
+        categoryColor: const Color(0xFFEF4444),
         description: 'Supermercado do mês',
         date: DateTime(now.year, now.month, 12, 18, 15),
         paymentMethod: 'Crédito',

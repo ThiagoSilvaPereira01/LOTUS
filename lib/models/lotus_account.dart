@@ -7,6 +7,13 @@ class LotusAccount {
     required this.icon,
     required this.color,
     this.initialBalance = 0.0,
+    this.accountType = 'checking',
+    this.institution,
+    this.includeInTotal = true,
+    this.externalId,
+    this.externalItemId,
+    this.externalBalance,
+    this.lastSyncedAt,
   });
 
   final String id;
@@ -15,12 +22,48 @@ class LotusAccount {
   final Color color;
   final double initialBalance;
 
+  /// 'checking', 'savings', 'investment', 'wallet'
+  final String accountType;
+  final String? institution;
+  final bool includeInTotal;
+
+  /// Open Finance (Pluggy) linkage fields
+  final String? externalId;
+  final String? externalItemId;
+  final double? externalBalance;
+  final DateTime? lastSyncedAt;
+
+  bool get isOpenFinanceLinked =>
+      externalId != null && externalId!.trim().isNotEmpty;
+
+  String get accountTypeLabel {
+    switch (accountType) {
+      case 'savings':
+        return 'Poupança';
+      case 'investment':
+        return 'Investimentos';
+      case 'wallet':
+        return 'Carteira';
+      case 'checking':
+      default:
+        return 'Conta corrente';
+    }
+  }
+
   LotusAccount copyWith({
     String? id,
     String? name,
     String? icon,
     Color? color,
     double? initialBalance,
+    String? accountType,
+    String? institution,
+    bool? includeInTotal,
+    String? externalId,
+    String? externalItemId,
+    double? externalBalance,
+    DateTime? lastSyncedAt,
+    bool clearExternalBalance = false,
   }) {
     return LotusAccount(
       id: id ?? this.id,
@@ -28,6 +71,15 @@ class LotusAccount {
       icon: icon ?? this.icon,
       color: color ?? this.color,
       initialBalance: initialBalance ?? this.initialBalance,
+      accountType: accountType ?? this.accountType,
+      institution: institution ?? this.institution,
+      includeInTotal: includeInTotal ?? this.includeInTotal,
+      externalId: externalId ?? this.externalId,
+      externalItemId: externalItemId ?? this.externalItemId,
+      externalBalance: clearExternalBalance
+          ? null
+          : (externalBalance ?? this.externalBalance),
+      lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
     );
   }
 
@@ -38,14 +90,26 @@ class LotusAccount {
       'icon': icon,
       'color': color.toARGB32(),
       'initial_balance': initialBalance,
+      'account_type': accountType,
+      'institution': institution,
+      'include_in_total': includeInTotal,
+      'external_id': externalId,
+      'external_item_id': externalItemId,
+      'external_balance': externalBalance,
+      'last_synced_at': lastSyncedAt?.toIso8601String(),
     };
   }
 
   factory LotusAccount.fromMap(Map<String, dynamic> map, {String? docId}) {
     final rawColor = map['color'];
-    final colorInt = rawColor is int ? rawColor : 0xFFE50914;
+    final colorInt = rawColor is int ? rawColor : 0xFF10B981;
     final rawInitial = map['initial_balance'];
     final initial = rawInitial is num ? rawInitial.toDouble() : 0.0;
+    final rawExtBal = map['external_balance'];
+    final extBal = rawExtBal is num ? rawExtBal.toDouble() : null;
+    final rawSynced = map['last_synced_at'];
+    final syncedAt =
+        rawSynced is String ? DateTime.tryParse(rawSynced) : null;
 
     return LotusAccount(
       id: docId ?? (map['id'] as String? ?? ''),
@@ -53,6 +117,13 @@ class LotusAccount {
       icon: map['icon'] as String? ?? '🏦',
       color: Color(colorInt),
       initialBalance: initial,
+      accountType: map['account_type'] as String? ?? 'checking',
+      institution: map['institution'] as String?,
+      includeInTotal: map['include_in_total'] as bool? ?? true,
+      externalId: map['external_id'] as String?,
+      externalItemId: map['external_item_id'] as String?,
+      externalBalance: extBal,
+      lastSyncedAt: syncedAt,
     );
   }
 }

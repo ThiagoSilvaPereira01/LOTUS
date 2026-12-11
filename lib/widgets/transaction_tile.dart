@@ -5,15 +5,15 @@ import '../theme/lotus_theme.dart';
 import '../utils/lotus_formatters.dart';
 import 'split_currency_text.dart';
 
-/// Ultra-clean Apple/Revolut transaction row.
-/// Renders cleanly either inside a grouped hairline list (`grouped: true`)
-/// or standalone (`grouped: false`).
+/// Refined fintech transaction row supporting Light/Dark modes,
+/// credit cards, transfers, bill payments, and Open Finance sync tags.
 class TransactionTile extends StatelessWidget {
   const TransactionTile({
     super.key,
     required this.transaction,
     required this.hideBalance,
     this.accountName,
+    this.creditCardName,
     this.onTap,
     this.onDelete,
     this.grouped = true,
@@ -23,6 +23,7 @@ class TransactionTile extends StatelessWidget {
   final LotusTransaction transaction;
   final bool hideBalance;
   final String? accountName;
+  final String? creditCardName;
   final VoidCallback? onTap;
   final VoidCallback? onDelete;
   final bool grouped;
@@ -30,26 +31,51 @@ class TransactionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final amountColor =
-        transaction.isIncome ? LotusColors.secondary : LotusColors.primaryText;
+    final p = context.lotus;
+    final Color amountColor;
+    if (transaction.isIncome) {
+      amountColor = p.income;
+    } else if (transaction.isTransfer || transaction.isBillPayment) {
+      amountColor = p.accent;
+    } else {
+      amountColor = p.textPrimary;
+    }
+
+    final sourceLabel = creditCardName != null && creditCardName!.isNotEmpty
+        ? '💳 $creditCardName'
+        : (accountName != null && accountName!.isNotEmpty
+            ? accountName!
+            : transaction.paymentMethod);
+
+    final subtitleParts = <String>[
+      transaction.categoryName,
+      sourceLabel,
+      if (!transaction.hasCreditCard && !transaction.isTransfer)
+        transaction.paymentMethod,
+      LotusFormatters.formatShortDate(transaction.date),
+    ];
 
     final row = Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: grouped ? BorderRadius.zero : BorderRadius.circular(14),
+        borderRadius: grouped ? BorderRadius.zero : BorderRadius.circular(16),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
           child: Row(
             children: <Widget>[
               Container(
-                width: 38,
-                height: 38,
+                width: 40,
+                height: 40,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: LotusColors.elevatedBackground,
-                  border: Border.all(color: LotusColors.border),
+                  color: transaction.categoryColor.withValues(
+                    alpha: p.isDark ? 0.16 : 0.12,
+                  ),
+                  border: Border.all(
+                    color: transaction.categoryColor.withValues(alpha: 0.25),
+                  ),
                 ),
                 child: Text(
                   transaction.categoryIcon,
@@ -68,10 +94,10 @@ class TransactionTile extends StatelessWidget {
                             transaction.description,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: LotusColors.primaryText,
+                            style: TextStyle(
+                              color: p.textPrimary,
                               fontSize: 14,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
@@ -84,14 +110,13 @@ class TransactionTile extends StatelessWidget {
                               vertical: 1.5,
                             ),
                             decoration: BoxDecoration(
-                              color:
-                                  LotusColors.primary.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(5),
+                              color: p.accent.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               transaction.installmentLabel!,
-                              style: const TextStyle(
-                                color: LotusColors.primary,
+                              style: TextStyle(
+                                color: p.accent,
                                 fontSize: 10,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -99,23 +124,29 @@ class TransactionTile extends StatelessWidget {
                           ),
                         ] else if (transaction.isRecurring) ...<Widget>[
                           const SizedBox(width: 6),
-                          const Icon(
+                          Icon(
                             Icons.repeat_rounded,
+                            size: 13,
+                            color: p.textMuted,
+                          ),
+                        ],
+                        if (transaction.isOpenFinanceSynced) ...<Widget>[
+                          const SizedBox(width: 5),
+                          Icon(
+                            Icons.sync_rounded,
                             size: 12,
-                            color: LotusColors.mutedText,
+                            color: p.primary,
                           ),
                         ],
                       ],
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
-                      accountName != null && accountName!.isNotEmpty
-                          ? '${transaction.categoryName} · $accountName · ${transaction.paymentMethod} · ${LotusFormatters.formatShortDate(transaction.date)}'
-                          : '${transaction.categoryName} · ${transaction.paymentMethod} · ${LotusFormatters.formatShortDate(transaction.date)}',
+                      subtitleParts.join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: LotusColors.mutedText,
+                      style: TextStyle(
+                        color: p.textSecondary,
                         fontSize: 12,
                       ),
                     ),
@@ -124,7 +155,7 @@ class TransactionTile extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               SplitCurrencyText(
-                value: transaction.isIncome
+                value: transaction.isIncome || transaction.isTransfer
                     ? transaction.amount
                     : -transaction.amount,
                 fontSize: 14.5,
@@ -135,11 +166,11 @@ class TransactionTile extends StatelessWidget {
                 hide: hideBalance,
               ),
               if (onDelete != null) ...<Widget>[
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 IconButton(
                   onPressed: onDelete,
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  color: LotusColors.mutedText,
+                  color: p.textMuted,
                   constraints:
                       const BoxConstraints(minWidth: 30, minHeight: 30),
                   padding: EdgeInsets.zero,
@@ -156,9 +187,9 @@ class TransactionTile extends StatelessWidget {
       return Container(
         margin: const EdgeInsets.only(bottom: 8),
         decoration: BoxDecoration(
-          color: LotusColors.secondaryBackground,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: LotusColors.border),
+          color: p.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: p.border),
         ),
         child: row,
       );
@@ -168,12 +199,12 @@ class TransactionTile extends StatelessWidget {
       children: <Widget>[
         row,
         if (showBottomDivider)
-          const Padding(
-            padding: EdgeInsets.only(left: 66, right: 16),
+          Padding(
+            padding: const EdgeInsets.only(left: 68, right: 16),
             child: Divider(
               height: 1,
-              thickness: 0.6,
-              color: LotusColors.border,
+              thickness: 0.7,
+              color: p.borderSubtle,
             ),
           ),
       ],

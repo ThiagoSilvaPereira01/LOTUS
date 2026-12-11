@@ -8,6 +8,7 @@ import 'screens/budgets_page.dart';
 import 'screens/home_page.dart';
 import 'screens/profile_sheet.dart';
 import 'screens/transactions_page.dart';
+import 'screens/wallet_page.dart';
 import 'services/lotus_auth_service.dart';
 import 'services/lotus_biometric_service.dart';
 import 'services/lotus_update_service.dart';
@@ -31,46 +32,84 @@ Future<void> main() async {
   );
 }
 
-class LotusApp extends StatelessWidget {
+class LotusApp extends StatefulWidget {
   const LotusApp({
     super.key,
     this.store,
     this.prefs,
     this.authService,
+    this.themeController,
     this.enableUpdateCheck = true,
   });
 
   final LotusStore? store;
   final SharedPreferences? prefs;
   final LotusAuthService? authService;
+  final LotusThemeController? themeController;
   final bool enableUpdateCheck;
 
   @override
+  State<LotusApp> createState() => _LotusAppState();
+}
+
+class _LotusAppState extends State<LotusApp> {
+  late final LotusThemeController _themeController;
+  late final bool _ownsThemeController;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.themeController != null) {
+      _themeController = widget.themeController!;
+      _ownsThemeController = false;
+    } else {
+      final activePrefs = widget.prefs ?? widget.store?.prefs;
+      _themeController = LotusThemeController(activePrefs);
+      _ownsThemeController = true;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_ownsThemeController) {
+      _themeController.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final activePrefs = prefs ?? store?.prefs;
-    final homeChild = store != null
+    final activePrefs = widget.prefs ?? widget.store?.prefs;
+    final homeChild = widget.store != null
         ? LotusShell(
-            store: store!,
+            store: widget.store!,
+            themeController: _themeController,
             enableUpdateCheck: false,
           )
         : LotusAuthGate(
-            prefs: prefs!,
-            authService: authService ?? LotusAuthService(),
-            enableUpdateCheck: enableUpdateCheck,
+            prefs: widget.prefs!,
+            authService: widget.authService ?? LotusAuthService(),
+            themeController: _themeController,
+            enableUpdateCheck: widget.enableUpdateCheck,
           );
 
-    return MaterialApp(
-      title: 'Lotus — Controle Financeiro',
-      debugShowCheckedModeBanner: false,
-      theme: LotusTheme.darkTheme,
-      darkTheme: LotusTheme.darkTheme,
-      themeMode: ThemeMode.dark,
-      home: activePrefs != null && enableUpdateCheck
-          ? BiometricLockGate(
-              biometricService: LotusBiometricService(prefs: activePrefs),
-              child: homeChild,
-            )
-          : homeChild,
+    return AnimatedBuilder(
+      animation: _themeController,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Lotus — Controle Financeiro',
+          debugShowCheckedModeBanner: false,
+          theme: LotusTheme.lightTheme,
+          darkTheme: LotusTheme.darkTheme,
+          themeMode: _themeController.themeMode,
+          home: activePrefs != null && widget.enableUpdateCheck
+              ? BiometricLockGate(
+                  biometricService: LotusBiometricService(prefs: activePrefs),
+                  child: homeChild,
+                )
+              : homeChild,
+        );
+      },
     );
   }
 }
@@ -80,11 +119,13 @@ class LotusAuthGate extends StatefulWidget {
     super.key,
     required this.prefs,
     required this.authService,
+    required this.themeController,
     this.enableUpdateCheck = true,
   });
 
   final SharedPreferences prefs;
   final LotusAuthService authService;
+  final LotusThemeController themeController;
   final bool enableUpdateCheck;
 
   @override
@@ -183,11 +224,14 @@ class _LotusAuthGateState extends State<LotusAuthGate> {
               if (mounted) _bootCloudStore(user);
             });
           }
-          if (_activeStore == null || _loadingStore || _activeUid != user.uid) {
+          if (_activeStore == null ||
+              _loadingStore ||
+              _activeUid != user.uid) {
             return const _LoadingScaffold();
           }
           return LotusShell(
             store: _activeStore!,
+            themeController: widget.themeController,
             userEmail: user.email,
             onSignOut: _signOut,
             enableUpdateCheck: widget.enableUpdateCheck,
@@ -200,6 +244,7 @@ class _LotusAuthGateState extends State<LotusAuthGate> {
           }
           return LotusShell(
             store: _activeStore!,
+            themeController: widget.themeController,
             onOpenLogin: _openLoginScreen,
             enableUpdateCheck: widget.enableUpdateCheck,
           );
@@ -219,15 +264,16 @@ class _LoadingScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      backgroundColor: LotusColors.primaryBackground,
+    final p = context.lotus;
+    return Scaffold(
+      backgroundColor: p.background,
       body: Center(
         child: SizedBox(
           width: 24,
           height: 24,
           child: CircularProgressIndicator(
             strokeWidth: 2.2,
-            color: LotusColors.primary,
+            color: p.primary,
           ),
         ),
       ),
@@ -235,13 +281,14 @@ class _LoadingScaffold extends StatelessWidget {
   }
 }
 
-/// Ultra-clean responsive shell:
-/// - Desktop (>= 860px): Stripe/Linear Top Bar + centered 920px canvas.
-/// - Mobile (< 860px): Pure matte #0A0A0A body + flat Apple Bottom Tab Bar.
+/// Lotus 2.0 responsive shell:
+/// - Desktop (>= 860px): Top Bar + centered 1040px canvas.
+/// - Mobile (< 860px): Dynamic Light/Dark body + 4-tab Bottom Bar + central `+`.
 class LotusShell extends StatefulWidget {
   const LotusShell({
     super.key,
     required this.store,
+    required this.themeController,
     this.userEmail,
     this.onSignOut,
     this.onOpenLogin,
@@ -249,6 +296,7 @@ class LotusShell extends StatefulWidget {
   });
 
   final LotusStore store;
+  final LotusThemeController themeController;
   final String? userEmail;
   final VoidCallback? onSignOut;
   final VoidCallback? onOpenLogin;
@@ -260,6 +308,7 @@ class LotusShell extends StatefulWidget {
 
 class _LotusShellState extends State<LotusShell> {
   int _currentIndex = 0;
+  int _walletInitialTab = 0;
 
   @override
   void initState() {
@@ -277,26 +326,9 @@ class _LotusShellState extends State<LotusShell> {
     await showLotusUpdateDialog(context, info);
   }
 
-  Widget _buildActivePage() {
-    switch (_currentIndex) {
-      case 1:
-        return TransactionsPage(
-          key: const ValueKey<int>(1),
-          store: widget.store,
-        );
-      case 2:
-        return BudgetsPage(
-          key: const ValueKey<int>(2),
-          store: widget.store,
-        );
-      case 0:
-      default:
-        return HomePage(
-          key: const ValueKey<int>(0),
-          store: widget.store,
-          onViewAllTransactions: () => setState(() => _currentIndex = 1),
-        );
-    }
+  void _toggleTheme() {
+    final platformBrightness = MediaQuery.platformBrightnessOf(context);
+    widget.themeController.toggleLightDark(platformBrightness);
   }
 
   void _openQuickAdd() {
@@ -307,14 +339,50 @@ class _LotusShellState extends State<LotusShell> {
     ProfileSheet.show(
       context,
       widget.store,
+      themeController: widget.themeController,
       userEmail: widget.userEmail,
       onSignOut: widget.onSignOut,
       onOpenLogin: widget.onOpenLogin,
     );
   }
 
+  Widget _buildActivePage() {
+    switch (_currentIndex) {
+      case 1:
+        return WalletPage(
+          key: ValueKey<String>('wallet_$_walletInitialTab'),
+          store: widget.store,
+          initialTab: _walletInitialTab,
+        );
+      case 2:
+        return TransactionsPage(
+          key: const ValueKey<int>(2),
+          store: widget.store,
+        );
+      case 3:
+        return BudgetsPage(
+          key: const ValueKey<int>(3),
+          store: widget.store,
+        );
+      case 0:
+      default:
+        return HomePage(
+          key: const ValueKey<int>(0),
+          store: widget.store,
+          onViewAllTransactions: () => setState(() => _currentIndex = 2),
+          onOpenWallet: (tab) => setState(() {
+            _walletInitialTab = tab;
+            _currentIndex = 1;
+          }),
+          onToggleTheme: _toggleTheme,
+          onOpenProfile: _openProfile,
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {
@@ -326,7 +394,7 @@ class _LotusShellState extends State<LotusShell> {
 
         if (isDesktop) {
           return Scaffold(
-            backgroundColor: LotusColors.primaryBackground,
+            backgroundColor: p.background,
             body: Column(
               children: <Widget>[
                 LotusTopBar(
@@ -335,12 +403,13 @@ class _LotusShellState extends State<LotusShell> {
                   onSelectTab: (index) =>
                       setState(() => _currentIndex = index),
                   onQuickAdd: _openQuickAdd,
+                  onToggleTheme: _toggleTheme,
                   onOpenProfile: _openProfile,
                 ),
                 Expanded(
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 920),
+                      constraints: const BoxConstraints(maxWidth: 1040),
                       child: animatedPage,
                     ),
                   ),
@@ -351,7 +420,7 @@ class _LotusShellState extends State<LotusShell> {
         }
 
         return Scaffold(
-          backgroundColor: LotusColors.primaryBackground,
+          backgroundColor: p.background,
           body: SafeArea(
             bottom: false,
             child: animatedPage,
@@ -360,7 +429,6 @@ class _LotusShellState extends State<LotusShell> {
             currentIndex: _currentIndex,
             onSelectTab: (index) => setState(() => _currentIndex = index),
             onQuickAdd: _openQuickAdd,
-            onOpenProfile: _openProfile,
           ),
         );
       },

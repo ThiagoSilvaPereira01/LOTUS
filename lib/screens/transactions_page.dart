@@ -49,10 +49,7 @@ class _TransactionsPageState extends State<TransactionsPage> {
     if (items.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          behavior: SnackBarBehavior.floating,
-          margin: EdgeInsets.fromLTRB(16, 0, 16, 20),
           content: Text('Não há lançamentos para exportar neste filtro.'),
-          duration: Duration(seconds: 2),
         ),
       );
       return;
@@ -69,21 +66,18 @@ class _TransactionsPageState extends State<TransactionsPage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        backgroundColor: LotusColors.secondary,
         content: Text(
           downloaded
               ? 'CSV exportado: $filename'
               : 'CSV copiado para a área de transferência!',
         ),
-        duration: const Duration(seconds: 2),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     final store = widget.store;
     final categoryOptions = store.filterCategoryOptions;
     final safeCategory =
@@ -99,29 +93,29 @@ class _TransactionsPageState extends State<TransactionsPage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final hPad = constraints.maxWidth >= 760 ? 24.0 : 20.0;
+        final hPad = constraints.maxWidth >= 760 ? 24.0 : 18.0;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            // Minimalist header + filters
+            // Header + filters
             Padding(
-              padding: EdgeInsets.fromLTRB(hPad, 22, hPad, 14),
+              padding: EdgeInsets.fromLTRB(hPad, 18, hPad, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Extrato',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: LotusColors.primaryText,
+                            color: p.textPrimary,
                             fontSize: 24,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w800,
                             letterSpacing: -0.6,
                           ),
                         ),
@@ -135,9 +129,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                               store,
                               _filterMonth,
                             ),
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.repeat_rounded,
-                              color: LotusColors.secondaryText,
+                              color: p.textSecondary,
                               size: 19,
                             ),
                             constraints: const BoxConstraints(
@@ -150,9 +144,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                           IconButton(
                             onPressed: () =>
                                 ImportStatementSheet.show(context, store),
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.upload_file_rounded,
-                              color: LotusColors.primary,
+                              color: p.primary,
                               size: 20,
                             ),
                             constraints: const BoxConstraints(
@@ -164,9 +158,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                           ),
                           IconButton(
                             onPressed: () => _exportCsv(filtered),
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.download_rounded,
-                              color: LotusColors.secondaryText,
+                              color: p.textSecondary,
                               size: 20,
                             ),
                             constraints: const BoxConstraints(
@@ -186,21 +180,18 @@ class _TransactionsPageState extends State<TransactionsPage> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
                   // Search bar
                   TextField(
                     controller: _searchController,
                     onChanged: (val) => setState(() => _searchQuery = val),
-                    style: const TextStyle(
-                      color: LotusColors.primaryText,
-                      fontSize: 13.5,
-                    ),
+                    style: TextStyle(color: p.textPrimary, fontSize: 13.5),
                     decoration: InputDecoration(
-                      hintText: 'Buscar por descrição, categoria ou pagamento',
-                      prefixIcon: const Icon(
+                      hintText: 'Buscar por descrição, categoria ou cartão',
+                      prefixIcon: Icon(
                         Icons.search_rounded,
-                        color: LotusColors.mutedText,
+                        color: p.textMuted,
                         size: 19,
                       ),
                       suffixIcon: _searchQuery.isNotEmpty
@@ -209,9 +200,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                 _searchController.clear();
                                 setState(() => _searchQuery = '');
                               },
-                              icon: const Icon(
+                              icon: Icon(
                                 Icons.close_rounded,
-                                color: LotusColors.mutedText,
+                                color: p.textMuted,
                                 size: 17,
                               ),
                             )
@@ -250,6 +241,14 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                 onTap: () =>
                                     setState(() => _filterType = 'receita'),
                               ),
+                              const SizedBox(width: 6),
+                              _FilterChip(
+                                label: 'Transf.',
+                                selected: _filterType == 'transferencia',
+                                onTap: () => setState(
+                                  () => _filterType = 'transferencia',
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -261,18 +260,18 @@ class _TransactionsPageState extends State<TransactionsPage> {
                           height: 34,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           decoration: BoxDecoration(
-                            color: LotusColors.secondaryBackground,
+                            color: p.surface,
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: LotusColors.border),
+                            border: Border.all(color: p.border),
                           ),
                           child: DropdownButtonHideUnderline(
                             child: DropdownButton<String>(
                               value: safeCategory,
                               isExpanded: true,
-                              dropdownColor: LotusColors.secondaryBackground,
-                              iconEnabledColor: LotusColors.mutedText,
-                              style: const TextStyle(
-                                color: LotusColors.primaryText,
+                              dropdownColor: p.surface,
+                              iconEnabledColor: p.textMuted,
+                              style: TextStyle(
+                                color: p.textPrimary,
                                 fontSize: 12,
                               ),
                               items: categoryOptions
@@ -329,17 +328,17 @@ class _TransactionsPageState extends State<TransactionsPage> {
               ),
             ),
 
-            // Single clean grouped list with hairlines
+            // Grouped transaction list
             Expanded(
               child: filtered.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Padding(
-                        padding: EdgeInsets.all(32),
+                        padding: const EdgeInsets.all(32),
                         child: Text(
                           'Nenhuma transação encontrada para este filtro.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: LotusColors.mutedText,
+                            color: p.textMuted,
                             fontSize: 13.5,
                           ),
                         ),
@@ -350,9 +349,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                       child: Container(
                         clipBehavior: Clip.antiAlias,
                         decoration: BoxDecoration(
-                          color: LotusColors.secondaryBackground,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: LotusColors.border),
+                          color: p.surface,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: p.border),
                         ),
                         child: Column(
                           children: List<Widget>.generate(
@@ -383,10 +382,10 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                 background: Container(
                                   padding: const EdgeInsets.only(right: 20),
                                   alignment: Alignment.centerRight,
-                                  color: LotusColors.primary,
+                                  color: p.expense,
                                   child: const Icon(
                                     Icons.delete_outline_rounded,
-                                    color: LotusColors.primaryText,
+                                    color: Colors.white,
                                   ),
                                 ),
                                 child: TransactionTile(
@@ -394,6 +393,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                   hideBalance: store.hideBalance,
                                   accountName:
                                       store.accountById(tx.accountId).name,
+                                  creditCardName: store
+                                      .creditCardById(tx.creditCardId)
+                                      ?.name,
                                   grouped: true,
                                   showBottomDivider:
                                       index != filtered.length - 1,
@@ -433,6 +435,7 @@ class _FilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.lotus;
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -440,14 +443,10 @@ class _FilterChip extends StatelessWidget {
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: selected
-              ? LotusColors.elevatedBackground
-              : LotusColors.secondaryBackground,
+          color: selected ? p.primary.withValues(alpha: 0.14) : p.surface,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: selected
-                ? (dotColor ?? LotusColors.primary)
-                : LotusColors.border,
+            color: selected ? (dotColor ?? p.primary) : p.border,
           ),
         ),
         child: Row(
@@ -467,11 +466,9 @@ class _FilterChip extends StatelessWidget {
             Text(
               label,
               style: TextStyle(
-                color: selected
-                    ? LotusColors.primaryText
-                    : LotusColors.secondaryText,
+                color: selected ? p.textPrimary : p.textSecondary,
                 fontSize: 12,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
             ),
           ],
